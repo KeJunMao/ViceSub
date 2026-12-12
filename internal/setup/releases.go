@@ -32,6 +32,20 @@ type Pack struct {
 	Bytes             int64
 }
 
+func (pack Pack) Title() string {
+	switch pack.ID {
+	case "radio":
+		return "电台与播客"
+	case "music":
+		return "歌曲与歌词"
+	case "npc":
+		return "路人对白"
+	case "police":
+		return "警用电台"
+	}
+	return pack.ID
+}
+
 type Release struct {
 	Version string
 	sizes   map[string]int64

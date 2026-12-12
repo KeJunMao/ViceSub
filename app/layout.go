@@ -2,188 +2,311 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 	"vicesub/internal/sub"
-	"vicesub/internal/win"
 )
 
-var (
-	ink    = core.RGB(0xf3f3fa)
-	muted  = core.RGB(0xa6adc5)
-	accent = core.RGB(0x70ead3)
-	panel  = core.RGB(0x1a1d2b)
-	line   = core.RGB(0x2c3043)
-	back   = core.RGB(0x10121d)
-	pink   = core.RGB(0xff92ba)
-)
-
-func text(content string, size core.Points, color core.Color) core.Text {
-	return core.Text{Content: content, Style: core.Style{FontSize: size, Color: color}}
-}
-func title(content string, size core.Points) core.Text {
-	label := text(content, size, ink)
-	label.Style.FontWeight = core.FontWeightBold
-	return label
-}
-func dynamic(content func() string, size core.Points, color core.Color) core.Text {
-	return core.Text{ContentFunc: content, Style: core.Style{FontSize: size, Color: color, FlexShrink: core.Shrink(1)}}
-}
-func box(style core.Style, children ...core.Node) core.View {
-	return core.View{Style: style, Children: children}
-}
-func gap() core.Node { return box(core.Style{FlexGrow: 1}) }
-func row(children ...core.Node) core.View {
-	return box(core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, children...)
-}
-func column(children ...core.Node) core.View { return box(core.Style{Gap: 8}, children...) }
-func card(children ...core.Node) core.View {
-	return box(core.Style{Gap: 16, Background: panel, BorderColor: line, BorderWidth: 1, CornerRadius: 16, Padding: core.All(20)}, children...)
-}
-func divider() core.View { return box(core.Style{Height: core.Pt(1), Background: line}) }
-func field(id, hint string, value func() string, change func(string)) core.Input {
-	return core.Input{TestID: id, Value: value, OnChange: change, Placeholder: hint, Style: core.Style{
-		Color: ink, Background: back, PlaceholderColor: muted, FontSize: 14, CaretColor: accent, Padding: core.Symmetric(9, 12),
-		BorderWidth: 1, BorderColor: line, CornerRadius: 8, FlexGrow: 1, FlexShrink: core.Shrink(1), Focus: &core.Style{BorderColor: accent}}}
+func (view view) goTo(page int) func() {
+	return func() { view.page.Set(page) }
 }
 
-func action(label string, active func() bool, press func()) base.Button {
-	on := func() bool { return active != nil && active() }
-	return base.Button{Label: label, OnPress: func(core.PressEvent) { press() }, StyleFunc: func() core.Style {
-		color := line
-		if on() {
-			color = accent
-		}
-		return core.Style{Background: color, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.Symmetric(9, 15), CornerRadius: 9,
-			Cursor: core.CursorPointer, Hover: &core.Style{Opacity: core.Alpha(.82)}, Active: &core.Style{Opacity: core.Alpha(.6)}}
-	}, Children: []core.Node{core.Text{Content: label, StyleFunc: func() core.Style {
-		color := ink
-		if on() {
-			color = back
-		}
-		return core.Style{Color: color, FontSize: 14, FontWeight: core.FontWeightSemibold}
-	}}}}
-}
-func primary(label string, press func()) base.Button {
-	return action(label, func() bool { return true }, press)
-}
-func when(condition func() bool, content func() core.Node) core.Show {
-	return core.Show{When: condition, Then: func(*core.Scope) core.Node { return content() }}
+func (view view) tool(label string, symbol *core.SVG, press func()) base.Button {
+	button := view.button(label, press, icon(symbol, 18, view.ink))
+	button.Style.Padding, button.Style.Background = core.All(8), 0
+	button.Style.Hover = &core.Style{Background: view.inset}
+	button.Style.Selected = &core.Style{Background: view.active}
+	button.Tooltip = text(label, 12, view.ink)
+	return button
 }
 
-func wave() core.Node {
-	var bars []core.Node
-	for index, height := range []core.Points{10, 20, 32, 16, 25, 12} {
-		color := accent
-		if index > 2 {
-			color = pink
-		}
-		bars = append(bars, box(core.Style{Width: core.Pt(4), Height: core.Pt(height), Background: color, CornerRadius: 3}))
-	}
-	return box(core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 3}, bars...)
+func (view view) dialog(id int, title string, height core.Points, render func(*core.Scope) core.Node) core.Node {
+	return core.Show{When: func() bool { return view.page.Get() == id }, Then: func(cx *core.Scope) core.Node {
+		header := row(view.title(title, 22), gap(), view.tool("关闭", lucide.X(), view.goTo(home)))
+		content := render(cx)
+		return base.Dialog{DefaultOpen: true, Label: title, Animation: core.ModalFade, OnOpenChange: func(open bool, _ base.Reason) {
+			if !open {
+				view.page.Set(home)
+			}
+		}, BackdropStyle: core.Style{Background: core.RGBA(0x0b0814, .62)},
+			PopupStyleFunc: func() core.Style {
+				return core.Style{Width: core.Pt(686), MaxHeight: core.Pt(min(height, cx.Env().Window().Height-40)),
+					CornerRadius: 22, Padding: core.All(22), Gap: 16, Background: view.pageBG, Overflow: core.Hidden}
+			},
+			Children: []core.Node{header, core.Scroll{Style: core.Style{FlexShrink: core.Shrink(1)}, Children: []core.Node{content}}}}
+	}}
 }
 
-func (app *application) layout() core.Node {
-	nav := []core.Node{row(wave(), title("ViceSub", 23)), text("GTA VI  /  实时字幕", 13, muted), box(core.Style{Height: core.Pt(20)})}
-	var pages []core.Node
-	for index, name := range []string{"控制台", "资源管理", "字幕样式", "游戏进程"} {
-		nav = append(nav, action(name, func() bool { return app.page.Get() == index }, func() { app.page.Set(index) }))
-		pages = append(pages, core.Show{When: func() bool { return app.page.Get() == index }, Then: func(cx *core.Scope) core.Node {
-			body := []func(*core.Scope) core.Node{app.dashboard, app.setupView, app.settings, app.picker}[index](cx)
-			return core.Scroll{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)}, Children: []core.Node{
-				box(core.Style{Padding: core.All(30), Gap: 20}, row(title(name, 26), gap(), dynamic(app.resourceStatus, 14, accent)), body,
-					when(func() bool { return app.saveError.Get() != "" }, func() core.Node { return dynamic(app.saveError.Get, 13, pink) })),
-			}}
-		}})
-	}
+func (view view) preferences(cx *core.Scope) core.Node {
+	guide := view.action("新手引导", lucide.BookOpen(), view.goTo(welcome))
+	guide.Disabled = view.busy
 	version := core.App().Version
 	if version == "" {
-		version = "dev"
+		version = "开发版"
 	}
-	nav = append(nav, gap(), divider(), text("ViceSub   /   "+version, 13, muted), text("本地识别 · 离线可用", 12, muted))
-	side := box(core.Style{Width: core.Pt(196), Background: core.RGB(0x151724), Padding: core.Symmetric(30, 19), Gap: 12}, nav...)
-	return box(core.Style{FlexGrow: 1, Direction: core.Row, Background: back}, side, box(core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)}, pages...))
+	return stack(16, view.card(
+		row(icon(lucide.Moon(), 19, view.muted), strong("深色模式", 14, view.ink), gap(),
+			ui.Switch{Label: "深色模式", Checked: func() bool { return view.config.Get().Night },
+				OnChange: func(on bool) { view.edit(func(config *preferences) { config.Night = on }) }}),
+		view.divider(), row(icon(lucide.PictureInPicture2(), 19, view.muted), strong("切到其他窗口时继续显示字幕", 14, view.ink), gap(),
+			ui.Switch{Label: "切出后继续显示", Checked: func() bool { return view.config.Get().Background },
+				OnChange: func(on bool) { view.edit(func(config *preferences) { config.Background = on }) }})),
+		view.card(row(icon(lucide.Gamepad2(), 19, view.muted), flexible(view.title("游戏连接", 15),
+			dynamic(func() string { return view.config.Get().Process + "   ·   " + view.status.Get().Message }, 13, view.muted)),
+			view.link("选择进程", lucide.ChevronRight(), view.goTo(processes))),
+			view.divider(), row(icon(lucide.Database(), 19, view.muted), flexible(view.title("字幕资源", 15),
+				dynamic(view.resourceStatus, 13, view.muted)), view.link("管理资源", lucide.ChevronRight(), view.goTo(resources)))),
+		row(guide, gap(), text("ViceSub   "+version, 13, view.muted)))
 }
 
-func (app *application) dashboard(cx *core.Scope) core.Node {
-	toggle := func() { app.paused.Set(!app.paused.Get()); app.notify() }
-	header := card(row(text("游戏音频", 14, muted), gap(), action("选择进程", nil, func() { app.page.Set(processes) }),
-		core.Show{When: app.paused.Get, Then: func(*core.Scope) core.Node { return primary("继续识别", toggle) }, Else: func(*core.Scope) core.Node { return primary("暂停识别", toggle) }}),
-		dynamic(func() string {
-			if app.paused.Get() {
-				return "已暂停采集"
+func (view view) workspace(cx *core.Scope) core.Node {
+	editor := &studio{view: view, scope: cx, elapsed: core.NewSignal(cx, -time.Second),
+		running: core.NewSignal(cx, false), dragOver: core.NewSignal(cx, false),
+		focus: core.NewSignal(cx, false), warning: core.NewSignal(cx, ""),
+		hover: core.NewSignal(cx, sub.Count), draft: core.NewSignal(cx, sub.Style{}), cursor: core.NewSignal(cx, core.CursorDefault)}
+	cx.OnKey("mod+z", func() { editor.restore(view.history.Undo) })
+	cx.OnKey("mod+y", func() { editor.restore(view.history.Redo) })
+	cx.OnKey("mod+shift+z", func() { editor.restore(view.history.Redo) })
+	cx.OnKey("escape", func() {
+		if editor.dragging {
+			editor.pan(core.PanEvent{Phase: core.GestureCancelled})
+			return
+		}
+		editor.focus.Set(false)
+	})
+	cx.OnKey("f", func() {
+		if !editor.dragging {
+			editor.focus.Set(!editor.focus.GetUntracked())
+		}
+	})
+	cx.OnKey("g", func() { editor.grid.Set(!editor.grid.GetUntracked()) })
+	cx.OnKey("p", editor.toggleDemo)
+	for key, delta := range map[string][2]int{"left": {-1, 0}, "right": {1, 0}, "up": {0, -1}, "down": {0, 1}} {
+		cx.OnKey(key, func() {
+			if !editor.focus.GetUntracked() && !editor.dragging {
+				editor.editStyle(func(style *sub.Style) {
+					style.Left, style.Top = clampPosition(view.kind.GetUntracked(), style.Left+delta[0], style.Top+delta[1])
+				})
 			}
-			return app.status.Get().Message
-		}, 21, ink),
-		row(text("切到其他窗口时继续显示", 14, muted), ui.Switch{Label: "切出后继续显示", Checked: func() bool { return app.config.Get().Background }, OnChange: func(on bool) { app.edit(func(config *preferences) { config.Background = on }) }}))
-	header.Style.Gradients = []core.Gradient{core.LinearGradient(110, core.RGB(0x192e38), core.RGB(0x26203b))}
-	items := []core.Node{row(title("字幕频道", 18), gap(), text("点选频道调整样式", 13, muted))}
-	for kind, name := range sub.Names {
-		items = append(items, divider(), row(box(core.Style{Width: core.Pt(105)}, title(name, 15)),
-			dynamic(func() string {
-				style := app.config.Get().Styles[kind]
-				return fmt.Sprintf("%s   ·   %d pt   ·   %+d ms", style.Language, style.Size, style.Offset)
-			}, 14, muted), gap(), action("调整", nil, func() { app.kind.Set(sub.Kind(kind)); app.page.Set(appearance) }),
-			ui.Switch{TestID: fmt.Sprintf("channel-%d", kind), Label: name, Checked: func() bool { return app.config.Get().Styles[kind].Enabled },
-				OnChange: func(on bool) { app.edit(func(config *preferences) { config.Styles[kind].Enabled = on }) }}))
+		})
 	}
-	list := card(items...)
-	list.Style.Gap = 10
-	return box(core.Style{Gap: 16}, header, when(func() bool { return len(app.plan.Get().Items) > 0 && !app.plan.Get().Ready() }, func() core.Node {
-		return row(text("部分频道需要安装资源", 14, pink), gap(), primary("打开设置", func() { app.page.Set(resources) }))
-	}), list)
+	for index, kind := range channels {
+		cx.OnKey(fmt.Sprint(index+1), func() { editor.selectTrack(kind) })
+	}
+	return box(core.Style{FlexGrow: 1},
+		when(editor.editing, editor.header),
+		box(core.Style{Direction: core.Row, FlexGrow: 1, FlexBasis: core.Pt(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 20},
+			core.View{StyleFunc: func() core.Style {
+				return core.Style{Width: core.Pt(max(506, editor.dimensions().Width)), Gap: 14}
+			}, Children: []core.Node{
+				when(editor.editing, editor.toolbar), editor.stage(), when(editor.editing, editor.tracks),
+			}},
+			core.Show{When: editor.editing, Then: editor.inspector}),
+		when(editor.focus.Get, func() core.Node {
+			return centered(0, view.action("退出纯净预览", lucide.Minimize2(), func() { editor.focus.Set(false) }),
+				box(core.Style{Height: core.Pt(14)}))
+		}),
+		view.dialog(resources, "资源库", 740, view.library),
+		view.dialog(options, "设置", 510, view.preferences),
+		view.dialog(processes, "游戏连接", 680, view.picker))
 }
 
-func (app *application) picker(cx *core.Scope) core.Node {
-	search := core.NewSignal(cx, "")
-	procs := core.NewSignal(cx, &[]win.Process{})
-	warning := core.NewSignal(cx, "")
-	refresh := func() {
-		all, err := win.Processes()
-		if err != nil {
-			warning.Set(err.Error())
-			return
-		}
-		procs.Set(&all)
+func (studio *studio) editing() bool { return !studio.focus.Get() }
+
+func (studio *studio) sidebarWidth() core.Points {
+	if studio.scope.Env().Window().Width < 1000 {
+		return 260
 	}
-	refresh()
-	selectProcess := func(target win.Process) {
-		app.pid = target.ID
-		app.edit(func(config *preferences) { config.Process = target.Name })
-		app.page.Set(home)
+	return 298
+}
+
+func (studio *studio) dimensions() core.Size {
+	window := studio.scope.Env().Window()
+	width, height := window.Width-48, window.Height-74
+	ratio := studio.ratio()
+	if studio.editing() {
+		width, height = width-studio.sidebarWidth()-20, window.Height-270
 	}
-	apply := func() {
-		name := strings.TrimSpace(search.Get())
-		if name == "" {
-			warning.Set("请输入游戏进程名")
-			return
-		}
-		name = filepath.Base(strings.Trim(name, "\""))
-		if !strings.HasSuffix(strings.ToLower(name), ".exe") {
-			name += ".exe"
-		}
-		selectProcess(win.Process{Name: name})
+	width = max(1, min(width, height*ratio))
+	return core.Size{Width: width, Height: width / ratio}
+}
+
+func (studio *studio) ratio() core.Points {
+	if studio.scene.Get() == 2 {
+		pixels := studio.screenshot.Get()
+		return pixels.Width / pixels.Height
 	}
-	filtered := func() []win.Process {
-		var result []win.Process
-		term := strings.ToLower(strings.TrimSpace(search.Get()))
-		for _, proc := range *procs.Get() {
-			if strings.Contains(strings.ToLower(fmt.Sprintf("%s %d", proc.Name, proc.ID)), term) {
-				result = append(result, proc)
+	if area := studio.status.Get().Area; area.Height > 0 && area.Width > 0 {
+		return core.Points(area.Width) / core.Points(area.Height)
+	}
+	return 16.0 / 9
+}
+
+func (studio *studio) statusLabel() string {
+	status := studio.status.Get()
+	switch {
+	case studio.task.Get() == installResources:
+		return fmt.Sprintf("安装中  %.0f%%", studio.progress.Get()*100)
+	case studio.task.Get() == detectLocal:
+		return "检查本地资源"
+	case strings.HasPrefix(studio.notice.Get(), "安装未完成"):
+		return "安装未完成"
+	case status.Failure:
+		return "检查字幕库"
+	case len(studio.plan.Get().Items) != 0 && !studio.plan.Get().Ready():
+		return "准备字幕资源"
+	case studio.paused.Get():
+		return "已暂停识别"
+	case status.PID > 0:
+		return "已连接游戏"
+	case strings.HasPrefix(status.Message, "等待 "):
+		return "等待游戏启动"
+	case strings.Contains(status.Message, "重试"):
+		return "正在重新连接"
+	default:
+		return "正在准备"
+	}
+}
+
+func (studio *studio) header() core.Node {
+	needsSetup := func() bool {
+		return studio.status.Get().Failure || studio.task.Get() == installResources || studio.task.Get() == detectLocal ||
+			strings.HasPrefix(studio.notice.Get(), "安装未完成") ||
+			len(studio.plan.Get().Items) > 0 && !studio.plan.Get().Ready()
+	}
+	dot := core.View{StyleFunc: func() core.Style {
+		color := core.RGB(0xf2ac4b)
+		if needsSetup() {
+			color = studio.fill
+		} else if studio.paused.Get() {
+			color = studio.muted
+		} else if studio.status.Get().PID != 0 {
+			color = core.RGB(0x4ed4a4)
+		}
+		return core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4, Background: color, Shadows: []core.BoxShadow{core.Ring(3, color.Faded(.13))}}
+	}}
+	status := studio.button("", func() {
+		if needsSetup() {
+			studio.page.Set(resources)
+		} else {
+			studio.page.Set(processes)
+		}
+	}, dot, dynamic(studio.statusLabel, 13, studio.ink), icon(lucide.ChevronDown(), 14, studio.muted))
+	status.LabelFunc = studio.statusLabel
+	status.Style.Gap, status.Style.CornerRadius, status.Style.Background = 10, 20, studio.panel
+	status.Tooltip = dynamic(studio.statusMessage, 12, studio.ink)
+	toggle := func() { studio.paused.Set(!studio.paused.GetUntracked()); studio.notify() }
+	pause := choose(studio.paused.Get,
+		func() core.Node { return studio.tool("继续识别", lucide.Play(), toggle) },
+		func() core.Node { return studio.tool("暂停识别", lucide.Pause(), toggle) })
+	assets := studio.button("资源库", studio.goTo(resources), icon(lucide.Database(), 17, studio.muted), strong("资源库", 14, studio.ink))
+	assets.Style.Background = 0
+	return box(core.Style{Height: core.Pt(72), Direction: core.Row, Padding: core.Symmetric(0, 24), AlignItems: core.AlignCenter, Gap: 10},
+		mark(36), studio.title("ViceSub", 21), box(core.Style{Width: core.Pt(10)}), status, pause, gap(),
+		assets, box(core.Style{Width: core.Pt(1), Height: core.Pt(19), Background: studio.line}),
+		studio.tool("设置", lucide.Settings(), studio.goTo(options)))
+}
+
+func (studio *studio) statusMessage() string {
+	if !studio.plan.Get().Ready() {
+		return studio.resourceStatus()
+	}
+	return studio.status.Get().Message
+}
+
+func (studio *studio) toolbar() core.Node {
+	var scenes []core.Node
+	for index, picture := range [][]byte{drive, coast} {
+		name := []string{"霓虹街景", "落日海岸"}[index]
+		pick := studio.button(name, func() {
+			studio.sceneRequest++
+			studio.scene.Set(index)
+			studio.warning.Set("")
+		},
+			core.Image{Source: core.ImageSource{Data: picture}, ResizeMode: core.Cover,
+				Style: core.Style{Width: core.Pt(45), Height: core.Pt(27), CornerRadius: 6}})
+		pick.Tooltip = text(name, 12, studio.ink)
+		pick.Selected = func() bool { return studio.scene.Get() == index }
+		pick.Style.Padding, pick.Style.CornerRadius = core.All(2), 8
+		pick.Style.Selected = &core.Style{Shadows: []core.BoxShadow{core.Ring(2, studio.fill)}}
+		scenes = append(scenes, pick)
+	}
+	undo := studio.tool("撤销", lucide.Undo2(), func() { studio.restore(studio.history.Undo) })
+	redo := studio.tool("重做", lucide.Redo2(), func() { studio.restore(studio.history.Redo) })
+	undo.Disabled = func() bool { return !studio.history.CanUndo() }
+	redo.Disabled = func() bool { return !studio.history.CanRedo() }
+	grid := studio.tool("参考线", lucide.Grid3x3(), func() { studio.grid.Set(!studio.grid.GetUntracked()) })
+	grid.Selected = studio.grid.Get
+	add := studio.tool("使用游戏截图", lucide.ImagePlus(), studio.pickScene)
+	add.Tooltip = text("选择截图，或直接拖入画布", 12, studio.ink)
+	add.Selected = func() bool { return studio.scene.Get() == 2 }
+	play := choose(studio.inDemo, func() core.Node {
+		return studio.link("停止", lucide.Square(), studio.toggleDemo)
+	}, func() core.Node {
+		return studio.link("试播", lucide.Play(), studio.toggleDemo)
+	})
+	bar := row(studio.title("字幕画布", 17), when(func() bool { return studio.dimensions().Width >= 580 }, func() core.Node {
+		return dynamic(func() string {
+			if studio.scene.Get() == 2 {
+				return "截图比例"
 			}
+			if studio.status.Get().Area.Width > 0 {
+				return "游戏比例"
+			}
+			return "16:9"
+		}, 12, studio.muted)
+	}), play, gap(), row(scenes...), add,
+		box(core.Style{Width: core.Pt(1), Height: core.Pt(18), Background: studio.line}), undo, redo, grid,
+		studio.tool("纯净预览", lucide.Maximize2(), func() { studio.focus.Set(true) }))
+	bar.Style.Gap = 6
+	return bar
+}
+
+func (studio *studio) tracks() core.Node {
+	var tracks []core.Node
+	for _, kind := range channels {
+		name := channelName(kind)
+		disabled := func() bool {
+			styles := studio.config.Get().Styles
+			return !styles[kind].Enabled && (kind != sub.Radio || !styles[sub.Podcast].Enabled)
 		}
-		return result
+		button := studio.button(name, func() { studio.selectTrack(kind) },
+			core.Icon{SVG: channelSymbol(kind), StyleFunc: func() core.Style {
+				color := channelColor(kind)
+				if disabled() {
+					color = studio.muted
+				}
+				return core.Style{Width: core.Pt(18), Height: core.Pt(18), Color: color}
+			}}, strong(name, 13, studio.ink),
+			when(disabled, func() core.Node {
+				return icon(lucide.EyeOff(), 13, studio.muted)
+			}))
+		button.Selected = func() bool { return channelFor(studio.kind.Get()) == kind }
+		button.Style.FlexGrow, button.Style.FlexBasis, button.Style.Padding = 1, core.Pt(0), core.Symmetric(13, 2)
+		button.Style.Background, button.Style.CornerRadius = studio.panel, 12
+		button.Style.Selected = &core.Style{Background: channelColor(kind).Faded(.15),
+			Shadows: []core.BoxShadow{core.Ring(1, channelColor(kind).Faded(.78))}}
+		tracks = append(tracks, button)
 	}
-	return column(card(dynamic(func() string { return "自动连接  ·  " + app.config.Get().Process }, 16, ink),
-		text("按进程名或 PID 搜索。游戏尚未启动时，也可以直接保存进程名。", 14, muted),
-		row(field("process", "vodka.exe", search.Get, search.Set), primary("使用此名称", apply), action("刷新", nil, refresh)),
-		when(func() bool { return warning.Get() != "" }, func() core.Node { return dynamic(warning.Get, 13, pink) })),
-		core.Each(filtered, func(proc win.Process) uint32 { return proc.ID }, func(cx *core.Scope, item func() win.Process, index func() int) core.Node {
-			proc := item()
-			return box(core.Style{Background: panel, CornerRadius: 9, Padding: core.Symmetric(9, 16)}, row(text(proc.Name, 14, ink), gap(), text(fmt.Sprintf("PID %d", proc.ID), 13, muted), action("连接", nil, func() { selectProcess(proc) })))
-		}))
+	rail := row(tracks...)
+	rail.Style.Gap = 9
+	message := dynamic(func() string {
+		if studio.warning.Get() != "" {
+			return studio.warning.Get()
+		}
+		if !studio.style().Enabled {
+			return "这个频道已关闭。打开右侧开关即可显示字幕。"
+		}
+		return "拖动字幕定位，拖动四角调整字号"
+	}, 12, studio.muted)
+	footer := choose(studio.inDemo, studio.timeline, func() core.Node {
+		return row(icon(lucide.Move(), 14, studio.muted), message, gap(),
+			text("F  纯净预览     G  参考线", 12, studio.muted))
+	})
+	return stack(8, rail, box(core.Style{Height: core.Pt(34), JustifyContent: core.JustifyCenter}, footer))
 }

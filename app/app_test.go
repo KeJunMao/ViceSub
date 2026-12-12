@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,25 +22,66 @@ import (
 
 func TestMain(main *testing.M) { nsgotest.Main(main) }
 
-func TestLayoutUpgrade(t *testing.T) {
-	config := preferences{Styles: sub.Defaults()}
-	lyrics := &config.Styles[sub.Music]
-	lyrics.Left, lyrics.Top, lyrics.Color, lyrics.Offset = 50, 70, "#73F2D0", 175
-	config.Styles[sub.Police].Left, config.Styles[sub.Police].Color = 22, "#9BBEFF"
-	config.upgradeLayout()
-	if lyrics.Left != 82 || lyrics.Top != 50 || lyrics.Color != "#FFFFFF" || lyrics.Offset != 175 ||
-		config.Styles[sub.Police].Left != 22 || config.Styles[sub.Police].Color != "#9BBEFF" {
-		t.Fatal(config.Styles)
-	}
-	left, span, align := captionPosition(sub.Music, *lyrics, 1920)
+func TestLyricsPosition(t *testing.T) {
+	left, span, align := captionPosition(sub.Music, sub.Defaults()[sub.Music], 1920)
 	if align != core.TextAlignRight || left-span < 1920*.65 || left > 1920*.98 {
 		t.Fatal(left, span, align)
 	}
-	lyrics.Left, lyrics.Top = 50, 70
-	config.upgradeLayout()
-	if lyrics.Left != 50 || lyrics.Top != 70 {
-		t.Fatal("overwrote custom position")
+}
+
+func capture(app *nsgotest.App, name string) {
+	if os.Getenv("VICESUB_SHOTS") != "" && nsgotest.Target() != "" {
+		app.Advance(450 * time.Millisecond)
+		app.Screenshot(name)
 	}
+}
+
+func TestFirstRun(t *testing.T) {
+	var queries atomic.Int32
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return resourceScreen(cx, true, func(context.Context) (setup.Release, error) {
+			queries.Add(1)
+			return setup.Release{Version: "2099.1.2"}, nil
+		})
+	}, nsgotest.Size(1060, 760))
+	app.WaitFor("text:欢迎使用 ViceSub", 5*time.Second)
+	capture(app, "welcome")
+	app.Press("role:button 开始设置")
+	app.Press("role:button /^双语$/")
+	app.Find("label:/You're tuned in/")
+	capture(app, "language")
+	if queries.Load() != 0 {
+		t.Fatal("setup checked for updates before choosing a language")
+	}
+	app.Press("role:button 继续")
+	app.WaitFor("role:button 导入 ZIP", 5*time.Second)
+	app.Find("text:准备字幕资源")
+	capture(app, "prepare")
+	app.Resize(850, 620)
+	capture(app, "small-prepare")
+	app.Press("role:button 上一步")
+	app.Press("role:button 繁中双语")
+	app.Find("label:/收聽/")
+	app.Press("role:button 上一步")
+	app.Press("role:button 开始设置")
+	app.Find("label:/收聽/")
+	app.Press("role:button 继续")
+	app.WaitFor("role:button 导入 ZIP", 5*time.Second)
+	app.Press("role:button 上一步")
+	app.Find("label:/收聽/")
+	app.Press("role:button 稍后设置")
+	app.Find("role:button 准备字幕资源")
+	raw, _ := app.Storage().GetItem("studio")
+	var config preferences
+	if err := json.Unmarshal([]byte(raw), &config); err != nil || !config.Onboarded ||
+		config.Styles[sub.Radio].Language != "繁双语" || config.Styles[sub.NPC].Language != "双语" {
+		t.Fatal("setup preferences", err, config)
+	}
+	capture(app, "small-home")
+	app.Press("role:button 设置")
+	app.Press("role:button 新手引导")
+	capture(app, "small-welcome")
+	app.Press("role:button 返回画布")
 }
 
 func TestOfflineLaunch(t *testing.T) {
@@ -46,7 +89,7 @@ func TestOfflineLaunch(t *testing.T) {
 	if dir == "" {
 		t.Skip("set VICESUB_TEST_DB to a local database")
 	}
-	config := preferences{Directory: dir, Process: "vicesub-fixture.exe", Styles: sub.Defaults()}
+	config := preferences{Directory: dir, Process: "vicesub-fixture.exe", subtitleSettings: subtitleSettings{Styles: sub.Defaults()}, Onboarded: true, Night: true}
 	raw, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
@@ -57,30 +100,39 @@ func TestOfflineLaunch(t *testing.T) {
 			queries.Add(1)
 			return setup.Release{Version: "2099.1.1"}, nil
 		})
-	}, nsgotest.Size(1020, 755), nsgotest.Storage(map[string]string{"preferences": string(raw)}))
-	app.WaitFor("text:等待 vicesub-fixture.exe 启动", 12*time.Second)
+	}, nsgotest.Size(1220, 760), nsgotest.Storage(map[string]string{"studio": string(raw)}))
+	app.WaitFor("text:等待游戏启动", 12*time.Second)
+	capture(app, "home")
+	app.Press("role:button 设置")
 	app.Find("text:4 / 4 资源就绪")
+	app.Press("role:button 新手引导")
+	app.Press("role:button 开始设置")
+	app.Press("role:button 继续")
+	app.Find("text:一切就绪")
+	capture(app, "ready")
+	app.Press("role:button 打开字幕画布")
+	app.Find("label:/Follow the lights home/")
+	app.Press("role:button 设置")
+	app.Press("role:switch 深色模式")
+	app.Press("role:button 关闭")
+	capture(app, "light")
 	if queries.Load() != 0 {
 		t.Fatal("offline startup queried releases")
 	}
 	if os.Getenv("VICESUB_SHOTS") != "" && nsgotest.Target() != "" {
-		app.Press("role:button 字幕样式")
 		app.Press("role:button 双语歌词")
-		app.Screenshot("lyrics")
+		capture(app, "lyrics")
 	}
-	app.Press("role:button 资源管理")
+	app.Press("role:button 资源库")
 	app.Press("role:button 检查更新")
 	app.WaitFor("text:最新发布 · 2099.1.1", 5*time.Second)
 	app.Find("role:button 安装更新")
-	app.Find("text:4 / 4 资源就绪")
-	if os.Getenv("VICESUB_SHOTS") != "" && nsgotest.Target() != "" {
-		app.Screenshot("update")
-	}
+	capture(app, "update")
 	app.Press("role:button 暂不更新")
 	app.WaitFor("text:资源就绪，可离线使用", 5*time.Second)
-	app.Press("role:button 返回控制台")
+	app.Press("role:button 关闭")
 	app.Press("role:button 暂停识别")
-	app.WaitFor("text:已暂停采集", 2*time.Second)
+	app.WaitFor("text:已暂停识别", 2*time.Second)
 }
 
 func TestResourceCheck(t *testing.T) {
@@ -96,13 +148,13 @@ func TestResourceCheck(t *testing.T) {
 			return setup.Release{Version: "2099.1.2"}, nil
 		})
 	}, nsgotest.Size(850, 620))
-	app.Press("role:button 资源管理")
+	app.Press("role:button 资源库")
 	app.Press("role:button 检查更新")
 	app.WaitFor("text:查询更新失败", 5*time.Second)
 	app.Find("role:button 导入 ZIP")
 	app.Press("role:button 检查更新")
 	app.WaitFor("text:最新发布 · 2099.1.2", 5*time.Second)
-	app.Find("role:button 一键安装")
+	app.Find("role:button 下载并安装")
 	app.Find("text:预计需要")
 }
 
@@ -111,7 +163,8 @@ func TestOverlay(t *testing.T) {
 	app := nsgotest.StartApp(t, func(root *core.Scope) {
 		root.SetMainView(func(cx *core.Scope) core.Node {
 			state = core.NewSignal(cx, live.Status{})
-			model := application{cx: cx, config: core.NewSignal(cx, preferences{Styles: sub.Defaults()}), status: state, paused: core.NewSignal(cx, false)}
+			settings := preferences{subtitleSettings: subtitleSettings{Styles: sub.Defaults()}}
+			model := application{cx: cx, config: core.NewSignal(cx, settings), status: state, paused: core.NewSignal(cx, false)}
 			model.overlay()
 			return text("HUD", 16, ink)
 		})
@@ -180,58 +233,245 @@ func TestOverlay(t *testing.T) {
 
 func TestInterface(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, false) }, nsgotest.Size(1020, 755))
-	capture := func(name string) {
-		if os.Getenv("VICESUB_SHOTS") != "" {
-			app.Screenshot(name)
-		}
-	}
-	capture("dashboard")
+	capture(app, "dashboard")
 	app.Press("role:button 暂停识别")
-	app.Find("text:已暂停采集")
+	app.Find("text:已暂停识别")
 	app.Press("role:button 继续识别")
 	app.Press("id:channel-2")
-	app.Press("role:button 字幕样式")
+	if app.Exists("label:/Follow the lights home/") {
+		t.Fatal("disabled channel stayed on canvas")
+	}
+	app.Press("id:channel-2")
 	app.Press("role:button 双语歌词")
 	app.Press("role:button 原文")
-	app.Find("label:Follow the lights home")
-	app.Press("role:button 恢复当前默认")
-	capture("styles")
+	app.Find("label:/Follow the lights home/")
+	app.Press("role:button 恢复默认")
+	capture(app, "styles")
 	app.Press("role:button 警用电台")
 	app.Press("role:button /^双语$/")
 	app.Find("label:/Dispatch, copy that/")
 	app.Find("text:10 秒")
-	capture("dispatch")
-	app.Press("role:button 资源管理")
+	capture(app, "dispatch")
+	app.Press("role:button 资源库")
 	app.Press("role:button 自定义镜像")
 	app.Type("id:custom", "https://example.test/db")
-	capture("setup")
-	app.Press("role:button 游戏进程")
+	capture(app, "setup")
+	app.Press("role:button 关闭")
+	app.Press("role:button 正在准备")
 	app.Type("id:process", "test-player")
-	app.Press("role:button 使用此名称")
-	app.Press("role:button 游戏进程")
-	app.Find("text:自动连接  ·  test-player.exe")
+	app.Find("text:没有匹配的进程")
+	capture(app, "connection")
+	app.Press("role:button 使用此进程")
+	app.Press("role:button 正在准备")
+	app.Find("text:test-player.exe")
+	app.Press("role:button 使用默认进程")
+	app.Press("role:button 正在准备")
+	app.Find("text:vodka.exe")
+}
+
+func TestCanvas(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, false) }, nsgotest.Size(1220, 760))
+	stage := app.Find("id:preview").Bounds().Size
+	if delta := stage.Width*9 - stage.Height*16; delta < -12 || delta > 12 {
+		t.Fatal("wrong aspect ratio", stage)
+	}
+	for _, kind := range channels {
+		first, _, _ := strings.Cut(sample(kind, sub.Defaults()[kind].Language).Lines[1], "\n")
+		app.Find("label:/" + first + "/")
+	}
+	if app.Exists("label:/欢迎回到我们的节目/") {
+		t.Fatal("radio and podcast should never appear together")
+	}
+	app.PressAt("id:preview", core.Point{X: stage.Width / 2, Y: stage.Height / 10})
+	app.Find("id:channel-0")
+	app.Press("role:button /^播客$/")
+	app.Find("id:channel-1")
+	app.Find("label:/欢迎回到我们的节目/")
+	if app.Exists("label:/收听罪城电台/") {
+		t.Fatal("podcast did not replace the radio preview")
+	}
+	app.Press("role:button /^电台$/")
+	app.WaitFor("label:/收听罪城电台/", time.Second)
+	stage = app.Find("id:preview").Bounds().Size
+	app.DragAt("id:preview", core.Point{X: stage.Width / 2, Y: stage.Height / 10},
+		core.Point{X: 18, Y: 12}, core.Point{X: stage.Width / 10, Y: stage.Height / 10})
+	app.Find("id:channel-0")
+	app.WaitFor("text:60%", time.Second)
+	app.Find("text:20%")
+	app.Press("role:button /^播客$/")
+	app.Find("text:60%")
+	app.Find("text:20%")
+	app.Press("role:button /^电台$/")
+	app.Press("role:button 撤销")
+	app.Find("text:50%")
+	app.Press("role:button 重做")
+	app.Find("text:60%")
+	if nsgotest.Target() == "windows" {
+		fontSize := core.Points(sub.Defaults()[sub.Radio].Size) * stage.Width / 1600
+		characters := len([]rune(sample(sub.Radio, "简中").Lines[1]))
+		corner := core.Point{X: stage.Width*.6 + fontSize*core.Points(characters)/2 + 9, Y: stage.Height*.2 + fontSize*.62 + 6}
+		app.DragAt("id:preview", corner, core.Point{X: 12, Y: 12})
+		app.WaitFor("text:32 pt", time.Second)
+		app.Key("mod+z")
+		app.Find("text:26 pt")
+	}
+	app.Press("role:button 左下")
+	app.Find("text:18%")
+	app.Key("right")
+	app.Find("text:19%")
+	app.Press("role:button 参考线")
+	app.Press("role:button 落日海岸")
+	capture(app, "guides")
+	app.Press("role:button 纯净预览")
+	if app.Find("id:preview").Bounds().Size.Width <= stage.Width {
+		t.Fatal("clean preview should expand")
+	}
+	capture(app, "focus")
+	app.Key("escape")
+	app.Find("id:channel-0")
+	app.Press("role:button 试播")
+	app.Advance(3700 * time.Millisecond)
+	app.Find("label:/夜幕降临/")
+	app.Find("label:/Follow the lights home/")
+	app.PressAt("id:preview", core.Point{X: stage.Width * .19, Y: stage.Height * .9})
+	app.Find("role:button 继续试播")
+	app.Advance(3 * time.Second)
+	app.Find("label:/夜幕降临/")
+	app.Press("role:button #FFD580")
+	app.Find("text:#FFD580")
+	app.Press("role:button 继续试播")
+	app.Find("role:button 暂停试播")
+	track := app.Find("id:seek").Bounds().Size
+	app.PressAt("id:seek", core.Point{X: track.Width * .67, Y: track.Height / 2})
+	app.Find("role:button 继续试播")
+	app.Find("id:channel-1")
+	app.Find("label:/欢迎回到我们的节目/")
+	if app.Exists("label:/夜幕降临/") {
+		t.Fatal("radio and podcast overlap during playback")
+	}
+	capture(app, "timeline")
+	app.Press("role:button /^电台$/")
+	app.Find("label:/夜幕降临/")
+	app.Press("role:button 停止")
+	app.Find("label:/收听罪城电台/")
+	if nsgotest.Target() == "" {
+		app.DropFiles("id:preview", "file:///C:/test.txt")
+		app.Find("text:请选择 PNG、JPG 或 WebP 截图。")
+		const image = "file:///C:/my%20screen.png"
+		app.ImageSizes = map[string]core.Size{image: {Width: 2560, Height: 1080}}
+		app.DropFiles("id:preview", image)
+		app.WaitFor("text:截图比例", time.Second)
+		size := app.Find("id:preview").Bounds().Size
+		if delta := size.Width - size.Height*2560/1080; delta < -2 || delta > 2 {
+			t.Fatal("expected the dropped aspect ratio", size)
+		}
+		app.Key("p")
+		app.Advance(13 * time.Second)
+		app.Find("role:button 试播")
+	} else if nsgotest.Target() == "windows" {
+		path := filepath.Join(t.TempDir(), "海岸 预览.png")
+		if err := os.WriteFile(path, coast, 0600); err != nil {
+			t.Fatal(err)
+		}
+		app.PickFiles = func(nsgotest.FilePick) []core.File { return []core.File{{Path: path}} }
+		app.Press("role:button 使用游戏截图")
+		app.WaitFor("text:截图比例", 3*time.Second)
+		size := app.Find("id:preview").Bounds().Size
+		if delta := size.Width - 3*size.Height; delta < -3 || delta > 3 {
+			t.Fatal("expected the captured aspect ratio", size)
+		}
+		app.Press("role:button 霓虹街景")
+		app.Find("text:16:9")
+	}
+}
+
+func TestProgramSettings(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, false) }, nsgotest.Size(850, 620))
+	app.Key("1")
+	app.Find("id:channel-0")
+	app.Press("role:button #FFD580")
+	app.Press("role:button /^播客$/")
+	app.Find("text:#FFD580")
+	capture(app, "programs")
+	app.Press("role:button 同步")
+	app.Press("role:button #73F2D0")
+	app.Press("role:button /^电台$/")
+	app.Find("text:#FFD580")
+	app.Press("role:button 独立")
+	app.Press("role:button /^播客$/")
+	app.Find("text:#FFD580")
+	app.Key("mod+z")
+	app.Find("text:#73F2D0")
+	app.Find("role:button 独立")
+	app.Key("mod+y")
+	app.Find("role:button 同步")
+	app.Key("mod+z")
+	app.Find("role:button 独立")
+	app.Press("id:channel-1")
+	app.Find("label:/收听罪城电台/")
+	app.Key("4")
+	app.Find("id:channel-4")
+}
+
+func TestCancelCanvasDrag(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless multi-input test")
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, false) }, nsgotest.Size(1220, 760))
+	stage := app.Find("id:preview").Bounds().Size
+	origin := core.Point{X: stage.Width * .5, Y: stage.Height * .91}
+	drag := app.Touch("id:preview", origin)
+	drag.Move(core.Point{X: stage.Width * .6, Y: origin.Y})
+	app.Find("id:channel-3")
+	app.Find("text:60%")
+	app.Find("text:91%")
+	app.Key("1")
+	app.Key("p")
+	app.Find("id:channel-3")
+	app.Find("role:button 试播")
+	app.Key("escape")
+	drag.Lift()
+	app.Find("text:50%")
+	app.Find("text:91%")
+	if _, saved := app.Storage().GetItem("studio"); saved {
+		t.Fatal("cancelled drag saved changes")
+	}
+}
+
+func TestProgramTimingOverlap(t *testing.T) {
+	saved := `{"SeparatePrograms":true,"Styles":[{"Offset":2000},{"Offset":-2000},{},{},{}]}`
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, false) },
+		nsgotest.Size(1220, 760), nsgotest.Storage(map[string]string{"studio": saved}))
+	app.Key("1")
+	app.Press("role:button 试播")
+	app.Press("role:button /^播客$/")
+	app.Find("label:/欢迎回到我们的节目/")
+	app.Press("role:button /^电台$/")
+	app.Find("label:/收听罪城电台/")
+	if app.Exists("label:/欢迎回到我们的节目/") {
+		t.Fatal("podcast masked selected radio at extreme offsets")
+	}
 }
 
 func TestDispatchSettings(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("headless preferences test")
 	}
-	saved := `{"LayoutVersion":1,"Styles":[{},{},{},{},{"Size":25}]}`
+	saved := `{"Styles":[{},{},{},{},{"Size":25}]}`
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, false) },
 		nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}),
-		nsgotest.Size(1020, 755), nsgotest.Storage(map[string]string{"preferences": saved}))
-	app.Press("role:button 字幕样式")
+		nsgotest.Size(1020, 755), nsgotest.Storage(map[string]string{"studio": saved}))
 	app.Press("role:button 警用电台")
 	app.Find("text:25 pt")
 	app.Find("text:10 秒")
 	app.Focus("role:adjustable 额外停留")
 	app.Key("right")
 	app.Find("text:11 秒")
-	raw, _ := app.Storage().GetItem("preferences")
+	raw, _ := app.Storage().GetItem("studio")
 	var config preferences
 	if err := json.Unmarshal([]byte(raw), &config); err != nil || config.Styles[sub.Police].ExtraSeconds != 11 || config.Styles[sub.Radio].ExtraSeconds != 0 {
 		t.Fatal("police retention setting not saved independently", err, config.Styles)
 	}
-	app.Press("role:button 恢复当前默认")
+	app.Press("role:button 恢复默认")
 	app.Find("text:10 秒")
 }

@@ -18,6 +18,10 @@ import (
 )
 
 func fixture(t *testing.T, title string) []byte {
+	return packageFixture(t, "radio", title)
+}
+
+func packageFixture(t *testing.T, id, title string) []byte {
 	t.Helper()
 	temp := t.TempDir()
 	for name, schema := range map[string]string{
@@ -37,8 +41,8 @@ func fixture(t *testing.T, title string) []byte {
 	}
 	var archive bytes.Buffer
 	writer := zip.NewWriter(&archive)
-	for _, name := range append(runtimeFiles("radio"), "../outside") {
-		entry, err := writer.Create("GameSub/radio/" + name)
+	for _, name := range append(runtimeFiles(id), "../outside") {
+		entry, err := writer.Create("GameSub/" + id + "/" + name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -68,6 +72,35 @@ func fixture(t *testing.T, title string) []byte {
 		t.Fatal(err)
 	}
 	return archive.Bytes()
+}
+
+func TestBatchProgress(t *testing.T) {
+	packs := Release{}.Packages()
+	root := t.TempDir()
+	items := []Item{{Pack: packs[0]}, {Pack: packs[2], Dir: "installed"}, {Pack: packs[1]}}
+	for _, index := range []int{0, 2} {
+		item := &items[index]
+		item.Zip = filepath.Join(root, item.Name)
+		if err := os.WriteFile(item.Zip, packageFixture(t, item.ID, item.ID), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := Plan{Root: root, Items: items}
+	var last float64
+	var completed []float64
+	err := plan.Install(t.Context(), "", func(message string, fraction float64) {
+		if fraction < last || fraction > 1 {
+			t.Fatalf("invalid progress %f to %f at %s", last, fraction, message)
+		}
+		if strings.HasSuffix(message, "已完成") {
+			completed = append(completed, fraction)
+		}
+		last = fraction
+	})
+	first := float64(packs[0].Bytes) / float64(packs[0].Bytes+packs[1].Bytes)
+	if err != nil || len(completed) != 2 || completed[0] != first || completed[1] != 1 {
+		t.Fatalf("expected completion at %f and 1, got %v, error %v", first, completed, err)
+	}
 }
 
 func TestDownloadRetry(t *testing.T) {

@@ -26,8 +26,12 @@ type captionLine struct {
 }
 
 type captionBlock struct {
-	lines  []captionLine
-	height float32
+	lines         []captionLine
+	width, height float32
+}
+
+type captionBox struct {
+	left, top, width, height float32
 }
 
 func wrapCaption(draw *core.Drawing, content string, width, size float32) captionBlock {
@@ -43,6 +47,7 @@ func wrapCaption(draw *core.Drawing, content string, width, size float32) captio
 		for _, line := range draw.WrapText(paragraph, width, font) {
 			if text := strings.TrimSpace(line.Text); text != "" {
 				block.lines = append(block.lines, captionLine{text, font, step})
+				block.width = max(block.width, float32(line.Bounds.Size.Width))
 				block.height += step
 			}
 		}
@@ -79,7 +84,7 @@ func captionPosition(kind sub.Kind, style sub.Style, screen float32) (float32, f
 	}
 }
 
-func paintDispatch(draw *core.Drawing, card sub.Card, style sub.Style, left, span, height, size float32) {
+func paintDispatch(draw *core.Drawing, card sub.Card, style sub.Style, left, span, height, size float32) captionBox {
 	var blocks [3]captionBlock
 	var total float32
 	gap := size * .55
@@ -93,7 +98,7 @@ func paintDispatch(draw *core.Drawing, card sub.Card, style sub.Style, left, spa
 		count++
 	}
 	if count == 0 {
-		return
+		return captionBox{}
 	}
 	total -= gap
 	first := 0
@@ -103,57 +108,69 @@ func paintDispatch(draw *core.Drawing, card sub.Card, style sub.Style, left, spa
 	}
 	top := height*float32(style.Top)/100 - size*.62
 	top = max(height*.02, min(top, height*.98-total))
+	rect := captionBox{left: left, top: top, height: total}
 	for index := first; index < count; index++ {
+		rect.width = max(rect.width, blocks[index].width)
 		opacity := float32(card.RowOpacity[index]) * (1 - .09*float32(count-1-index))
 		blocks[index].paint(draw, left, top, opacity, tint(style.Color))
 		top += blocks[index].height + gap
 	}
+	return rect
+}
+
+func paintCaption(draw *core.Drawing, bounds core.Size, kind sub.Kind, config sub.Style, card sub.Card, previewScale float32) captionBox {
+	if card.Opacity <= 0 {
+		return captionBox{}
+	}
+	width, height := float32(bounds.Width), float32(bounds.Height)
+	scale := max(previewScale, min(width/1600, height/900))
+	size := max(10, float32(config.Size)*scale)
+	left, span, align := captionPosition(kind, config, width)
+	draw.SetTextAlign(align).SetTextBaseline(core.BaselineMiddle).SetLineJoin(core.JoinRound)
+	draw.SetTextRendering(core.TextRenderingGeometricPrecision)
+	if kind == sub.Police {
+		return paintDispatch(draw, card, config, left, span, height, size)
+	}
+	current := wrapCaption(draw, card.Lines[1], span, size)
+	top := height*float32(config.Top)/100 - current.height/2
+	opacity, color := float32(card.Opacity), tint(config.Color)
+	padding := height * .02
+	rect := captionBox{left: left - current.width/2, width: current.width, height: current.height}
+	if kind == sub.Music {
+		previous := wrapCaption(draw, card.Lines[0], span, size*.84)
+		next := wrapCaption(draw, card.Lines[2], span, size*.84)
+		gap := size * .38
+		offset := (previous.height+current.height)/2 + gap
+		shift := float32(card.Shift)
+		top = max(padding+previous.height+gap, min(top, height-padding-current.height-next.height-gap))
+		top += offset * shift
+		previous.paint(draw, left, top-gap-previous.height, opacity*(.55+.45*shift), color)
+		next.paint(draw, left, top+current.height+gap, opacity*.62*(1-shift), color)
+		opacity *= 1 - .38*shift
+		rect.width = max(previous.width, current.width, next.width)
+		rect.left = left - rect.width
+		rect.top = -previous.height - gap
+		rect.height += previous.height + next.height + 2*gap
+	}
+	top = max(padding, min(top, height-current.height-padding))
+	current.paint(draw, left, top, opacity, color)
+	rect.top += top
+	return rect
+}
+
+func captionLabel(kind sub.Kind, card sub.Card) string {
+	if kind == sub.Police {
+		return strings.TrimSpace(strings.Join(card.Lines[:], "\n"))
+	}
+	return card.Lines[1]
 }
 
 func subtitle(kind sub.Kind, style func() sub.Style, frame func() sub.Card, previewScale float32) core.Node {
 	return core.Canvas{
-		Style: core.Style{Position: core.Absolute, Width: core.Pct(100), Height: core.Pct(100)},
-		LabelFunc: func() string {
-			card := frame()
-			if kind == sub.Police {
-				return strings.TrimSpace(strings.Join(card.Lines[:], "\n"))
-			}
-			return card.Lines[1]
-		},
+		Style:     core.Style{Position: core.Absolute, Width: core.Pct(100), Height: core.Pct(100)},
+		LabelFunc: func() string { return captionLabel(kind, frame()) },
 		Draw: func(draw *core.Drawing, bounds core.Size) {
-			card := frame()
-			if card.Opacity <= 0 {
-				return
-			}
-			config := style()
-			width, height := float32(bounds.Width), float32(bounds.Height)
-			scale := max(previewScale, min(width/1600, height/900))
-			size := max(10, float32(config.Size)*scale)
-			left, span, align := captionPosition(kind, config, width)
-			draw.SetTextAlign(align).SetTextBaseline(core.BaselineMiddle).SetLineJoin(core.JoinRound)
-			draw.SetTextRendering(core.TextRenderingGeometricPrecision)
-			if kind == sub.Police {
-				paintDispatch(draw, card, config, left, span, height, size)
-				return
-			}
-			current := wrapCaption(draw, card.Lines[1], span, size)
-			top := height*float32(config.Top)/100 - current.height/2
-			opacity, color := float32(card.Opacity), tint(config.Color)
-			padding := height * .02
-			if kind == sub.Music {
-				previous := wrapCaption(draw, card.Lines[0], span, size*.84)
-				next := wrapCaption(draw, card.Lines[2], span, size*.84)
-				gap := size * .38
-				offset := (previous.height+current.height)/2 + gap
-				shift := float32(card.Shift)
-				top = max(padding+previous.height+gap, min(top, height-padding-current.height-next.height-gap))
-				top += offset * shift
-				previous.paint(draw, left, top-gap-previous.height, opacity*(.55+.45*shift), color)
-				next.paint(draw, left, top+current.height+gap, opacity*.62*(1-shift), color)
-				opacity *= 1 - .38*shift
-			}
-			top = max(padding, min(top, height-current.height-padding))
-			current.paint(draw, left, top, opacity, color)
+			paintCaption(draw, bounds, kind, style(), frame(), previewScale)
 		},
 	}
 }

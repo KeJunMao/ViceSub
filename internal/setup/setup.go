@@ -32,13 +32,27 @@ func (plan Plan) Install(ctx context.Context, base string, report Report) error 
 	if free < uint64(plan.Space) {
 		return fmt.Errorf("空间不足，可用 %.2f GiB", float64(free)/(1<<30))
 	}
+	var total, done int64
+	for _, item := range plan.Items {
+		if item.Pending() {
+			total += max(1, item.Bytes)
+		}
+	}
 	for _, item := range plan.Items {
 		if !item.Pending() {
 			continue
 		}
-		if err = installOne(ctx, plan.Root, item, base, report); err != nil {
-			return fmt.Errorf("%s · %w", item.ID, err)
+		weight := max(1, item.Bytes)
+		progress := func(message string, fraction float64) {
+			if item.Zip != "" {
+				fraction = max(0, (fraction-.52)/.48)
+			}
+			report(message, (float64(done)+float64(weight)*fraction)/float64(total))
 		}
+		if err = installOne(ctx, plan.Root, item, base, progress); err != nil {
+			return fmt.Errorf("%s · %w", item.Title(), err)
+		}
+		done += weight
 	}
 	return nil
 }
@@ -64,7 +78,7 @@ func installOne(ctx context.Context, root string, item Item, base string, report
 	if err = os.Mkdir(stage, 0755); err != nil {
 		return err
 	}
-	report("解包 "+item.ID, .52)
+	report("正在解压 · "+item.Title(), .52)
 	for _, name := range runtimeFiles(item.ID) {
 		path := "GameSub/" + item.ID + "/" + name
 		if item.ID == "police" && name == "unified.postings.index.json" {
@@ -91,7 +105,7 @@ func installOne(ctx context.Context, root string, item Item, base string, report
 			return err
 		}
 	}
-	report("试读字幕与指纹 "+item.ID, .95)
+	report("正在验证 · "+item.Title(), .95)
 	if err = checkDatabase(stage, item.ID); err != nil {
 		return fmt.Errorf("数据库无法读取 · %w", err)
 	}
@@ -112,7 +126,7 @@ func installOne(ctx context.Context, root string, item Item, base string, report
 		os.Rename(backup, dest)
 		return err
 	}
-	report(item.ID+" 已完成", 1)
+	report(item.Title()+" 已完成", 1)
 	return nil
 }
 
@@ -166,7 +180,7 @@ func download(ctx context.Context, base string, item Item, report Report) error 
 	if err != nil {
 		return err
 	}
-	report("连接下载源 · "+item.ID, 0)
+	report("正在连接下载源 · "+item.Title(), 0)
 	client := http.Client{Timeout: 2 * time.Hour}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -198,7 +212,7 @@ func (meter *meter) Write(buf []byte) (int, error) {
 	if time.Since(meter.last) > 100*time.Millisecond || meter.received == meter.item.Bytes {
 		meter.last = time.Now()
 		ratio := min(1.0, float64(meter.received)/float64(meter.item.Bytes))
-		meter.report(fmt.Sprintf("下载 %s · %.1f%%", meter.item.ID, ratio*100), ratio*.47)
+		meter.report(fmt.Sprintf("正在下载 · %s  %.1f%%", meter.item.Title(), ratio*100), ratio*.47)
 	}
 	return len(buf), nil
 }

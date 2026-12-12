@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
@@ -19,45 +20,43 @@ import (
 const (
 	home = iota
 	resources
-	appearance
+	options
 	processes
+	welcome
+	language
+	prepare
+	ready
 )
 
-type preferences struct {
-	Process, Directory, Custom string
-	Source                     int
-	LayoutVersion              int
-	Background                 bool
-	Styles                     sub.Styles
+const defaultProcess = "vodka.exe"
+
+type subtitleSettings struct {
+	Styles           sub.Styles
+	SeparatePrograms bool
 }
 
-func (config *preferences) upgradeLayout() {
-	if config.LayoutVersion != 0 {
-		return
-	}
-	defaults := sub.Defaults()
-	for kind, old := range map[sub.Kind]sub.Style{
-		sub.Music:  {Left: 50, Top: 70, Color: "#73F2D0"},
-		sub.NPC:    {Left: 50, Top: 88},
-		sub.Police: {Left: 17, Top: 18, Color: "#FFD580"},
-	} {
-		style := &config.Styles[kind]
-		if style.Left == old.Left && style.Top == old.Top {
-			style.Left, style.Top = defaults[kind].Left, defaults[kind].Top
-		}
-		if style.Color == old.Color {
-			style.Color = defaults[kind].Color
-		}
-	}
-	config.LayoutVersion = 1
+type preferences struct {
+	subtitleSettings
+	Process, Directory, Custom string
+	Source                     int
+	Background                 bool
+	Onboarded, Night           bool
 }
 
 type application struct {
 	cx                *core.Scope
 	config            *core.Signal[preferences]
+	history           *core.History[subtitleSettings]
+	setupLanguage     string
 	page              *core.Signal[int]
 	kind              *core.Signal[sub.Kind]
-	paused, busy      *core.Signal[bool]
+	program           *core.Signal[sub.Kind]
+	scene             *core.Signal[int]
+	custom            *core.Signal[string]
+	screenshot        *core.Signal[core.Size]
+	grid              *core.Signal[bool]
+	paused            *core.Signal[bool]
+	task              *core.Signal[resourceTask]
 	status            *core.Signal[live.Status]
 	plan              *core.Signal[*setup.Plan]
 	notice, saveError *core.Signal[string]
@@ -81,18 +80,24 @@ func screen(cx *core.Scope, detect bool) core.Node {
 }
 
 func resourceScreen(cx *core.Scope, detect bool, latest func(context.Context) (setup.Release, error)) core.Node {
-	cx.SetTitle("ViceSub   ·   GTA VI 实时字幕助手")
-	defaults := preferences{Process: "vodka.exe", Background: true, Styles: sub.Defaults()}
+	cx.SetTitle("ViceSub")
+	defaults := preferences{Process: defaultProcess, Background: true, Night: true, subtitleSettings: subtitleSettings{Styles: sub.Defaults()}}
 	config := defaults
-	if raw, exists := cx.Storage().GetItem("preferences"); exists {
+	if raw, exists := cx.Storage().GetItem("studio"); exists {
 		if json.Unmarshal([]byte(raw), &config) != nil || config.Source < 0 || config.Source > 2 {
 			config = defaults
 		}
 	}
-	config.upgradeLayout()
+	start := home
+	if detect && !config.Onboarded {
+		start = welcome
+	}
 	app := &application{
-		cx: cx, config: core.NewSignal(cx, config), page: core.NewSignal(cx, home), kind: core.NewSignal(cx, sub.Radio),
-		paused: core.NewSignal(cx, false), busy: core.NewSignal(cx, false), status: core.NewSignal(cx, live.Status{Message: "正在检查资源"}),
+		cx: cx, config: core.NewSignal(cx, config), page: core.NewSignal(cx, start), kind: core.NewSignal(cx, sub.Music),
+		program: core.NewSignal(cx, sub.Radio),
+		scene:   core.NewSignal(cx, 0), custom: core.NewSignal(cx, ""), screenshot: core.NewSignal(cx, core.Size{}), grid: core.NewSignal(cx, false),
+		history: core.NewHistory(cx, config.subtitleSettings, core.HistoryOptions{Merge: 350 * time.Millisecond}),
+		paused:  core.NewSignal(cx, false), task: core.NewSignal(cx, idle), status: core.NewSignal(cx, live.Status{Message: "正在检查资源"}),
 		plan: core.NewSignal(cx, &setup.Plan{}), notice: core.NewSignal(cx, ""), progress: core.NewSignal(cx, 0.0),
 		saveError: core.NewSignal(cx, ""), imports: make(map[string]string), latest: latest,
 	}
@@ -129,10 +134,11 @@ func (app *application) notify() {
 func (app *application) edit(change func(*preferences)) {
 	config := app.config.GetUntracked()
 	change(&config)
+	app.history.Set(config.subtitleSettings)
 	app.config.Set(config)
 	raw, err := json.Marshal(config)
 	if err == nil {
-		err = app.cx.Storage().SetItem("preferences", string(raw))
+		err = app.cx.Storage().SetItem("studio", string(raw))
 	}
 	if err != nil {
 		app.saveError.Set("保存失败 · " + err.Error())
@@ -145,16 +151,40 @@ func (app *application) edit(change func(*preferences)) {
 type resourceTask int
 
 const (
-	detectLocal resourceTask = iota
+	idle resourceTask = iota
+	detectLocal
 	checkLatest
 	installResources
 )
 
-func (app *application) scan(task resourceTask) {
-	if app.busy.GetUntracked() {
+func (app *application) busy() bool { return app.task.Get() != idle }
+
+func (app *application) startSetup() {
+	plan := app.plan.GetUntracked()
+	if plan.Ready() {
+		app.page.Set(ready)
 		return
 	}
-	app.busy.Set(true)
+	app.page.Set(prepare)
+	if plan.Download > 0 && plan.Version == "" && app.notice.GetUntracked() == "" {
+		app.scan(checkLatest)
+	}
+}
+
+func (app *application) finishSetup() {
+	app.setupLanguage = ""
+	if !app.config.GetUntracked().Onboarded {
+		app.history.Clear()
+	}
+	app.edit(func(config *preferences) { config.Onboarded = true })
+	app.page.Set(home)
+}
+
+func (app *application) scan(task resourceTask) {
+	if app.task.GetUntracked() != idle {
+		return
+	}
+	app.task.Set(task)
 	app.progress.Set(0)
 	app.notice.Set("正在检测本地数据库…")
 	config := app.config.GetUntracked()
@@ -177,6 +207,10 @@ func (app *application) scan(task resourceTask) {
 	if task == checkLatest {
 		app.notice.Set("正在查询最新数据库版本…")
 	}
+	if task == installResources {
+		app.notice.Set("正在准备安装…")
+		app.cx.SetTaskProgress(core.TaskProgress{State: core.TaskProgressIndeterminate})
+	}
 	if task == installResources && app.stop != nil {
 		app.generation++
 		app.stop()
@@ -198,7 +232,11 @@ func (app *application) scan(task resourceTask) {
 				<-stopped
 			}
 			err = plan.Install(ctx, base, func(label string, fraction float64) {
-				app.cx.Post(func() { app.notice.Set(label); app.progress.Set(fraction) })
+				app.cx.Post(func() {
+					app.notice.Set(label)
+					app.progress.Set(fraction)
+					app.cx.SetTaskProgress(core.TaskProgress{State: core.TaskProgressNormal, Value: fraction})
+				})
 			})
 		}
 		result := release.Scan(root, dirs, app.imports)
@@ -207,7 +245,10 @@ func (app *application) scan(task resourceTask) {
 			app.cancel = nil
 			app.release = release
 			app.plan.Set(&result)
-			app.busy.Set(false)
+			app.task.Set(idle)
+			if task == installResources {
+				app.cx.SetTaskProgress(core.TaskProgress{})
+			}
 			app.progress.Set(0)
 			app.notice.Set("")
 			if errors.Is(err, context.Canceled) {
@@ -217,17 +258,15 @@ func (app *application) scan(task resourceTask) {
 			} else if err != nil {
 				app.notice.Set("安装未完成 · " + err.Error())
 			}
-			if len(plan.Items) == 0 && !result.Ready() && app.page.GetUntracked() == home {
-				app.page.Set(resources)
-			}
-			if task == installResources && err == nil && result.Ready() && !result.Pending() {
-				app.page.Set(home)
+			if app.page.GetUntracked() == prepare {
+				if result.Ready() && !result.Pending() && err == nil {
+					app.page.Set(ready)
+				} else if task == detectLocal && len(plan.Items) == 0 {
+					app.startSetup()
+				}
 			}
 			if task != checkLatest {
 				app.listen(result)
-			}
-			if task == detectLocal && len(plan.Items) == 0 && result.Download > 0 {
-				app.scan(checkLatest)
 			}
 		})
 	}()
@@ -275,7 +314,7 @@ func (app *application) chooseZIP() {
 			app.notice.Set(err.Error())
 			return
 		}
-		if len(files) == 0 || app.busy.GetUntracked() {
+		if len(files) == 0 || app.task.GetUntracked() != idle {
 			return
 		}
 		picked := map[string]string{}
@@ -302,7 +341,7 @@ func (app *application) chooseDirectory() {
 			app.notice.Set(err.Error())
 			return
 		}
-		if len(dirs) == 0 || app.busy.GetUntracked() {
+		if len(dirs) == 0 || app.task.GetUntracked() != idle {
 			return
 		}
 		app.edit(func(config *preferences) { config.Directory = dirs[0].Path })
@@ -312,6 +351,9 @@ func (app *application) chooseDirectory() {
 }
 
 func (app *application) resourceStatus() string {
+	if app.task.Get() == installResources {
+		return fmt.Sprintf("正在安装  %.0f%%", app.progress.Get()*100)
+	}
 	plan := app.plan.Get()
 	if len(plan.Items) == 0 {
 		return "检查中"
@@ -325,12 +367,12 @@ func (app *application) resourceStatus() string {
 	if app.status.Get().Failure {
 		return "数据库打开失败"
 	}
-	return fmt.Sprintf("%d / 4 资源就绪", count)
+	return fmt.Sprintf("%d / %d 资源就绪", count, len(plan.Items))
 }
 
 func main() {
 	nsgo.Run(func(cx *core.Scope) {
 		cx.SetShutdownMode(core.ShutdownOnMainWindowClose)
 		nsgo.SetMainView(cx, Root)
-	}, nsgo.WindowSize(1020, 755), nsgo.WindowConstraints(core.WindowConstraints{MinWidth: 850, MinHeight: 620}))
+	}, nsgo.WindowSize(1220, 760), nsgo.WindowConstraints(core.WindowConstraints{MinWidth: 850, MinHeight: 620}))
 }
