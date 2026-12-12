@@ -110,16 +110,16 @@ func (studio *studio) selectChannel(kind sub.Kind) {
 func (studio *studio) editStyle(change func(*sub.Style)) {
 	studio.history.Break()
 	studio.lastSlider = ""
-	studio.changeStyle(studio.kind.GetUntracked(), change)
+	studio.edit(styleChange(studio.kind.GetUntracked(), change))
 }
 
-func (studio *studio) changeStyle(kind sub.Kind, change func(*sub.Style)) {
-	studio.edit(func(config *preferences) {
+func styleChange(kind sub.Kind, change func(*sub.Style)) func(*preferences) {
+	return func(config *preferences) {
 		change(&config.Styles[kind])
 		if channelFor(kind) == sub.Radio && !config.SeparatePrograms {
 			config.Styles[sub.Radio], config.Styles[sub.Podcast] = config.Styles[kind], config.Styles[kind]
 		}
-	})
+	}
 }
 
 func (studio *studio) toggleProgramSync() {
@@ -243,11 +243,8 @@ func (studio *studio) mouseMove(event core.MouseEvent) {
 	if kind < sub.Count {
 		cursor = core.CursorGrab
 		if kind == studio.kind.GetUntracked() && !studio.running.GetUntracked() {
-			handle := studio.frames[kind].handle(at)
-			if handle.X*handle.Y > 0 {
-				cursor = core.CursorNwseResize
-			} else if handle.X*handle.Y < 0 {
-				cursor = core.CursorNeswResize
+			if studio.frames[kind].handle(at).X != 0 {
+				cursor = core.CursorMove
 			}
 		}
 	}

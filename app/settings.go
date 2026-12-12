@@ -98,7 +98,7 @@ func (studio *studio) colors(cx *core.Scope) core.Node {
 		cx.PickScreenColor(func(color core.Color, ok bool) {
 			if ok {
 				studio.history.Break()
-				studio.changeStyle(kind, func(style *sub.Style) { style.Color = fmt.Sprintf("#%06X", uint32(color)>>8) })
+				studio.edit(styleChange(kind, func(style *sub.Style) { style.Color = fmt.Sprintf("#%06X", uint32(color)>>8) }))
 			}
 		})
 	})
@@ -119,7 +119,7 @@ func (studio *studio) slider(label, unit string, low, high, step float64, field 
 					studio.history.Break()
 					studio.lastSlider = label
 				}
-				studio.changeStyle(studio.kind.GetUntracked(), func(style *sub.Style) { *field(style) = int(value) })
+				studio.editSlider(styleChange(studio.kind.GetUntracked(), func(style *sub.Style) { *field(style) = int(value) }))
 			}})
 }
 

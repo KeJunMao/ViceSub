@@ -62,6 +62,8 @@ type application struct {
 	status            *core.Signal[live.Status]
 	plan              *core.Signal[*setup.Plan]
 	notice, saveError *core.Signal[string]
+	stopSave          func() bool
+	savePending       bool
 	progress          *core.Signal[float64]
 	imports           map[string]string
 	release           setup.Release
@@ -117,6 +119,9 @@ func newApplication(cx *core.Scope, detect bool) *application {
 		saveError: core.NewSignal(cx, ""), imports: make(map[string]string), latest: setup.Latest, measure: setup.MeasureSpeed, defaultRoot: defaultRoot,
 	}
 	cx.Cleanup(func() {
+		if app.savePending {
+			app.save()
+		}
 		if app.cancel != nil {
 			app.cancel()
 		}
@@ -146,12 +151,44 @@ func (app *application) notify() {
 	}
 }
 
-func (app *application) edit(change func(*preferences)) {
+func (app *application) update(change func(*preferences)) {
 	config := app.config.GetUntracked()
 	change(&config)
 	app.history.Set(config.subtitleSettings)
 	app.config.Set(config)
-	raw, err := json.Marshal(config)
+	app.notify()
+}
+
+func (app *application) edit(change func(*preferences)) {
+	app.update(change)
+	if app.stopSave != nil {
+		app.stopSave()
+		app.stopSave = nil
+	}
+	app.save()
+}
+
+func (app *application) editSlider(change func(*preferences)) {
+	app.update(change)
+	if app.stopSave == nil {
+		app.save()
+	} else {
+		app.stopSave()
+		app.savePending = true
+	}
+	app.cx.Run(func() {
+		app.stopSave = app.cx.AfterFunc(200*time.Millisecond, func() {
+			app.stopSave = nil
+			if app.savePending {
+				app.save()
+			}
+		})
+	})
+}
+
+func (app *application) save() {
+	app.savePending = false
+	raw, err := json.Marshal(app.config.GetUntracked())
 	if err == nil {
 		err = app.cx.Storage().SetItem("studio", string(raw))
 	}
@@ -160,7 +197,6 @@ func (app *application) edit(change func(*preferences)) {
 	} else {
 		app.saveError.Set("")
 	}
-	app.notify()
 }
 
 type resourceTask int

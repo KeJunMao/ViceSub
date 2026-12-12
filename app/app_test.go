@@ -317,6 +317,8 @@ func TestCanvas(t *testing.T) {
 		fontSize := core.Points(sub.Defaults()[sub.Radio].Size) * stage.Width / 1600
 		characters := len([]rune(sample(sub.Radio, "简中").Lines[1]))
 		corner := core.Point{X: stage.Width*.6 + fontSize*core.Points(characters)/2 + 9, Y: stage.Height*.2 + fontSize*.62 + 6}
+		app.HoverAt("id:preview", corner)
+		app.HoverAt("id:preview", core.Point{X: stage.Width*1.2 - corner.X, Y: corner.Y})
 		app.DragAt("id:preview", corner, core.Point{X: 12, Y: 12})
 		app.WaitFor("text:32 pt", time.Second)
 		app.Key("mod+z")
