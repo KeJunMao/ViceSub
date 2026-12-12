@@ -22,6 +22,7 @@ var Names = [Count]string{"电台", "播客", "双语歌词", "路人对白", "�
 
 type Style struct {
 	Enabled      bool
+	ShowRole     bool
 	Language     string
 	Size         int
 	Color        string
@@ -33,11 +34,11 @@ type Styles [Count]Style
 
 func Defaults() Styles {
 	return Styles{
-		{true, "简中", 26, "#FFFFFF", 50, 10, 0, 0},
-		{true, "简中", 26, "#FFFFFF", 50, 10, 0, 0},
-		{true, "双语", 23, "#FFFFFF", 82, 50, 0, 0},
-		{true, "简中", 26, "#FFFFFF", 50, 91, 0, 0},
-		{true, "简中", 21, "#FFFFFF", 16, 14, 0, 10},
+		Radio:   {Enabled: true, Language: "简中", Size: 26, Color: "#FFFFFF", Left: 50, Top: 10},
+		Podcast: {Enabled: true, Language: "简中", Size: 26, Color: "#FFFFFF", Left: 50, Top: 10},
+		Music:   {Enabled: true, Language: "双语", Size: 23, Color: "#FFFFFF", Left: 82, Top: 50},
+		NPC:     {Enabled: true, Language: "简中", Size: 26, Color: "#FFFFFF", Left: 50, Top: 91},
+		Police:  {Enabled: true, ShowRole: true, Language: "简中", Size: 21, Color: "#FFFFFF", Left: 16, Top: 14, ExtraSeconds: 10},
 	}
 }
 
@@ -65,6 +66,7 @@ type Track struct {
 	ID       int
 	Audio    string
 	Title    string
+	Role     DispatchRole
 	Duration float64
 	Cues     []Cue
 }
@@ -76,6 +78,7 @@ type Plays [Count]Play
 
 type Card struct {
 	Lines          [3]string
+	Roles          [3]DispatchRole
 	Opacity, Shift float64
 	RowOpacity     [3]float64
 }

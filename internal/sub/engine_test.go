@@ -267,6 +267,92 @@ func TestDispatchOverlappingSpeech(t *testing.T) {
 	}
 }
 
+func TestCompactDispatch(t *testing.T) {
+	start := time.Unix(100, 0)
+	now := start.Add(frameDuration(18))
+	var pairs []vote
+	for index := range dispatchVotes {
+		frame := index * 2
+		hash := uint32((32+index*4)<<12 | 3<<6 | 5)
+		pairs = append(pairs, vote{mark{hash, frame, frame + 5}, 0})
+	}
+	match := func(kind Kind, pairs []vote, runner int) hit {
+		return (evidence{best: score(kind, 1, pairs, start, now), runner: hit{id: 2, votes: runner}}).discovery()
+	}
+	if got := match(Police, pairs, 0); !got.compact || got.id != 1 {
+		t.Fatal("missed an aligned short dispatch", got)
+	}
+	if match(NPC, pairs, 0).id != 0 || match(Police, pairs, 5).id != 0 {
+		t.Fatal("short dispatch bypassed channel or lead requirements")
+	}
+	drift := slices.Clone(pairs)
+	drift[0].offset++
+	if match(Police, drift, 0).id != 0 {
+		t.Fatal("offset outlier supported a short dispatch")
+	}
+	sweep := slices.Clone(pairs)
+	for index := range sweep {
+		sweep[index].hash = uint32((32+index)<<12 | 1<<6 | 5)
+	}
+	if match(Police, sweep, 0).id != 0 {
+		t.Fatal("narrow sweep identified a dispatch")
+	}
+	now = now.Add(recentLimit)
+	if match(Police, pairs, 0).id != 0 {
+		t.Fatal("stale compact match")
+	}
+}
+
+func TestSharedSpeechBeforeNPCLock(t *testing.T) {
+	lib := &library{kind: NPC, bits: 10, cap: 8, offsets: make([]uint32, 7), packed: make([]byte, 128+6*4)}
+	candidate := hit{id: 10, votes: 6, compact: true}
+	for index := range candidate.votes {
+		lib.offsets[index+1] = uint32(index + 1)
+		binary.LittleEndian.PutUint32(lib.packed[128+index*4:], uint32(7<<10|index))
+		candidate.pairs = append(candidate.pairs, vote{mark{uint32(index), index, index + 4}, 0})
+	}
+	engine := Engine{libs: []*library{lib}}
+	var matches [Count]evidence
+	matches[Police].best = candidate
+	engine.filterChannels(&matches, time.Time{})
+	if matches[Police].best.id != 0 {
+		t.Fatal("shared NPC speech triggered a report before NPC confirmation")
+	}
+	for index := range 3 {
+		candidate.pairs[index].offset = 20
+	}
+	matches[Police].best = candidate
+	engine.filterChannels(&matches, time.Time{})
+	if matches[Police].best.id != candidate.id {
+		t.Fatal("unrelated positions combined into a majority")
+	}
+}
+
+func TestDispatchRejectsSustainedSweep(t *testing.T) {
+	frames := make([]spectrumFrame, 24)
+	for frame := range frames {
+		frames[frame].power[40+frame] = 6
+	}
+	var sweep, speech hit
+	for frame := 2; frame <= 14; frame += 2 {
+		hash := uint32((40+frame)<<12 | 2<<6 | 2)
+		sweep.pairs = append(sweep.pairs, vote{mark: mark{hash, frame, frame + 2}})
+	}
+	analysis := analyzer{frames: frames}
+	if sweep.hasTransientPeaks(frames) || len(analysis.transients()) != 0 {
+		t.Fatal("a continuous sweep supplied independent speech peaks")
+	}
+	for frame := 2; frame <= 14; frame += 4 {
+		frames[frame].power[100] = 5
+		if frame > 2 {
+			speech.pairs = append(speech.pairs, vote{mark: mark{100<<12 | 4, frame - 4, frame}})
+		}
+	}
+	if !speech.hasTransientPeaks(frames) || len(analysis.transients()) != 4 {
+		t.Fatal("transient peaks masked by a louder sweep")
+	}
+}
+
 func TestSpectrumCache(t *testing.T) {
 	var cache spectrumCache
 	stream := mixedAudio(Buffer*2, .02, 9)
@@ -318,6 +404,10 @@ func TestPairPriority(t *testing.T) {
 	if len(skipped) != 0 || len(all) != len(primary)+len(extra) {
 		t.Fatal("lost pairs between search stages")
 	}
+	steady := []peak{{point{0, 0}, true}, {point{3, 0}, true}, {point{6, 0}, true}}
+	if marks, _ := pairPeaks(nil, nil, steady, 10, 0); len(marks) != 0 {
+		t.Fatal("changes in DC level created fingerprints")
+	}
 }
 
 func TestFingerprintFormat(t *testing.T) {
@@ -340,19 +430,37 @@ func TestFingerprintFormat(t *testing.T) {
 }
 
 func synth(lib *library, id, start int) []float64 {
-	points := map[point]bool{}
+	return synthClips(lib, []int{id}, start)[id]
+}
+
+func synthClips(lib *library, ids []int, start int) map[int][]float64 {
+	selected := make([]bool, slices.Max(ids)+1)
+	points := make(map[int]map[point]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+		points[id] = make(map[point]bool)
+	}
 	for hash := 0; hash < len(lib.offsets)-1; hash++ {
 		for pos := lib.offsets[hash]; pos < lib.offsets[hash+1]; pos++ {
 			value := int(binary.LittleEndian.Uint32(lib.packed[128+4*pos:]))
-			if value>>lib.bits != id {
+			id := value >> lib.bits
+			if id >= len(selected) || !selected[id] {
 				continue
 			}
 			frame := value&((1<<lib.bits)-1) - start
 			bin := hash >> 12
-			points[point{frame, bin}] = true
-			points[point{frame + hash%64, bin + ((hash>>6+32)%64 - 32)}] = true
+			points[id][point{frame, bin}] = true
+			points[id][point{frame + hash%64, bin + ((hash>>6+32)%64 - 32)}] = true
 		}
 	}
+	clips := make(map[int][]float64, len(ids))
+	for id, peaks := range points {
+		clips[id] = synthPeaks(peaks)
+	}
+	return clips
+}
+
+func synthPeaks(points map[point]bool) []float64 {
 	pcm := make([]float64, Buffer)
 	noise := rand.New(rand.NewPCG(13, 7))
 	for index := range pcm {
@@ -623,6 +731,7 @@ func TestPoliceSequence(t *testing.T) {
 		}
 	}
 	ids := []int{1, 29, 51, 52, 53, 54, 55, 56}
+	clips := synthClips(police, ids, 0)
 	starts := map[int]int{}
 	var pcm []float64
 	for _, id := range ids {
@@ -633,7 +742,7 @@ func TestPoliceSequence(t *testing.T) {
 		starts[id] = len(pcm)
 		samples := int(track.Duration * Rate)
 		clip := make([]float64, samples)
-		copy(clip, synth(police, id, 0))
+		copy(clip, clips[id])
 		pcm = append(pcm, clip...)
 	}
 	first := map[int]int{}
@@ -678,7 +787,7 @@ func TestPoliceSequence(t *testing.T) {
 	}
 	average := float64(total) / float64(len(ids)*Rate)
 	t.Logf("average police first lock %.4f s", average)
-	if average > .9 {
+	if average > .65 {
 		t.Error("police recognition latency regressed")
 	}
 }
@@ -694,12 +803,13 @@ func TestPoliceAfterStatic(t *testing.T) {
 	step := int(engine.AnalysisInterval(Defaults()) * Rate / time.Second)
 	random := rand.New(rand.NewPCG(211, 91))
 	ids := []int{1, 29, 51, 52, 53, 54, 55, 56, 992605, 992607, 1066527, 1066529, 1091975, 1091976, 1093535, 1093536, 1128303, 1128304, 1128458, 1128459}
+	clips := synthClips(police, ids, 0)
 	var total [2]int
 	faster := 0
 	for _, id := range ids {
 		onset := Buffer + random.IntN(step)
 		pcm := make([]float64, onset+Rate*2)
-		copy(pcm[onset:], synth(police, id, 0))
+		copy(pcm[onset:], clips[id])
 		for index := range pcm {
 			pcm[index] += .025*math.Sin(2*math.Pi*105*float64(index)/Rate) + .012*random.NormFloat64()
 			if index >= onset-Rate/10 && index < onset {

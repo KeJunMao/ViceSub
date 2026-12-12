@@ -35,9 +35,9 @@ var demoTracks = sub.Plays{
 }
 
 var demoDispatch = [...]sub.Track{
-	{Cues: []sub.Cue{{End: 1.5, Chinese: "附近有巡逻车吗？", Source: "Any units nearby?"}}},
-	{Cues: []sub.Cue{{End: 1.5, Chinese: "调度中心，收到。", Source: "Dispatch, copy that."}}},
-	{Cues: []sub.Cue{{End: 1.5, Chinese: "我们正在路上。", Source: "We're on our way."}}},
+	{Role: sub.DispatchCenter, Cues: []sub.Cue{{End: 1.5, Chinese: "附近有巡逻车吗？", Source: "Any units nearby?"}}},
+	{Role: sub.Officer, Cues: []sub.Cue{{End: 1.5, Chinese: "调度中心，收到。", Source: "Dispatch, copy that."}}},
+	{Role: sub.AirDispatch, Cues: []sub.Cue{{End: 1.5, Chinese: "目标正沿海岸向北行驶。", Source: "Heading north along the coast."}}},
 }
 
 func (studio *studio) cards(styles sub.Styles) sub.Cards {

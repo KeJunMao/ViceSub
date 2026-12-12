@@ -20,7 +20,9 @@ func sample(kind sub.Kind, language string) sub.Card {
 		}
 	case sub.Police:
 		for index := range result.Lines {
-			result.Lines[index] = demoDispatch[index].Cues[0].Text(language)
+			track := &demoDispatch[index]
+			result.Lines[index] = track.Cues[0].Text(language)
+			result.Roles[index] = track.Role
 		}
 		result.RowOpacity = [3]float64{1, 1, 1}
 	default:
@@ -73,6 +75,11 @@ func (studio *studio) languages() core.Node {
 		studio.editStyle(func(style *sub.Style) { style.Language = name })
 	}
 	return stack(9, row(strong("显示语言", 13, studio.ink), gap(),
+		when(func() bool { return studio.kind.Get() == sub.Police }, func() core.Node {
+			return row(text("显示角色", 12, studio.muted), ui.Switch{Label: "显示角色", Size: ui.SizeSmall,
+				Checked:  func() bool { return studio.style().ShowRole },
+				OnChange: func(on bool) { studio.editStyle(func(style *sub.Style) { style.ShowRole = on }) }})
+		}),
 		when(func() bool { return studio.kind.Get() <= sub.Music && chinese() }, func() core.Node {
 			return row(text("繁體", 12, studio.muted), ui.Switch{Label: "繁體中文", Size: ui.SizeSmall, Checked: traditional,
 				OnChange: func(on bool) { selectLanguage(on, bilingual()) }})

@@ -166,11 +166,13 @@ func TestResourceCheck(t *testing.T) {
 
 func TestOverlay(t *testing.T) {
 	var state *core.Signal[live.Status]
+	var config *core.Signal[preferences]
 	app := nsgotest.StartApp(t, func(root *core.Scope) {
 		root.SetMainView(func(cx *core.Scope) core.Node {
 			state = core.NewSignal(cx, live.Status{})
 			settings := preferences{subtitleSettings: subtitleSettings{Styles: sub.Defaults()}}
-			model := application{cx: cx, config: core.NewSignal(cx, settings), status: state, paused: core.NewSignal(cx, false)}
+			config = core.NewSignal(cx, settings)
+			model := application{cx: cx, config: config, status: state, paused: core.NewSignal(cx, false)}
 			model.overlay()
 			return text("HUD", 16, ink)
 		})
@@ -188,6 +190,7 @@ func TestOverlay(t *testing.T) {
 		var dispatch sub.DispatchLog
 		for index, line := range []string{"附近有巡逻车吗？", "调度中心，收到。", "我们正在前往市中心的路上。"} {
 			report := voice(line)
+			report.Track.Role = demoDispatch[index].Role
 			arrival := time.Now().Add(time.Duration((index-2)*8-1) * time.Second)
 			report.Start = arrival.Add(-2 * time.Second)
 			report.Track.Cues[0].End = 1.8
@@ -202,9 +205,24 @@ func TestOverlay(t *testing.T) {
 	panel := app.Surface("id:hud")
 	panel.Find("label:你正在收听罪城电台。")
 	panel.Find("label:/Follow the lights home/")
+	panel.Find("label:/调度中心：附近有巡逻车吗/")
+	panel.Find("label:/警员：调度中心，收到/")
+	panel.Find("label:/空中调度：我们正在前往市中心/")
+	showRole := func(show bool) {
+		app.Post(func() {
+			settings := config.GetUntracked()
+			settings.Styles[sub.Police].ShowRole = show
+			config.Set(settings)
+		})
+		app.Advance(100 * time.Millisecond)
+	}
+	showRole(false)
 	panel.Find("label:/附近有巡逻车吗/")
-	panel.Find("label:/调度中心，收到/")
-	panel.Find("label:/我们正在前往市中心/")
+	if panel.Exists("label:/调度中心：|警员：|空中调度：/") {
+		t.Fatal("hidden roles remained on existing reports")
+	}
+	showRole(true)
+	panel.Find("label:/调度中心：附近有巡逻车吗/")
 	if !panel.Config().NoActivate || !panel.Config().Transparent || panel.Config().PointerEvents != core.WindowPointerNone {
 		t.Fatal(panel.Config())
 	}
@@ -254,7 +272,11 @@ func TestInterface(t *testing.T) {
 	app.Press("role:button 恢复默认")
 	capture(app, "styles")
 	app.Press("role:button 警用电台")
+	app.Find("label:/调度中心：附近有巡逻车吗/")
+	app.Press("role:button 原文")
+	app.Find("label:/Officer: Dispatch, copy that/")
 	app.Press("role:button /^双语$/")
+	app.Find("label:/空中调度：目标正沿海岸向北行驶/")
 	app.Find("label:/Dispatch, copy that/")
 	app.Find("text:10 秒")
 	capture(app, "dispatch")
@@ -462,6 +484,53 @@ func TestProgramTimingOverlap(t *testing.T) {
 	}
 }
 
+func TestDispatchLabels(t *testing.T) {
+	style := sub.Defaults()[sub.Police]
+	colors := make(map[core.Color]bool)
+	for _, role := range []sub.DispatchRole{sub.DispatchCenter, sub.AirDispatch, sub.Officer, sub.AirOfficer, sub.Tower, sub.HelicopterPA} {
+		label := dispatchLabel(role, style)
+		if !strings.HasSuffix(label.prefix, "：") || label.color == 0 || label.color == tint(style.Color) || colors[label.color] {
+			t.Fatal("missing or duplicate role color", role, label)
+		}
+		colors[label.color] = true
+	}
+	style.Language, style.Color = "双语", "#C0FFEE"
+	card := sub.Card{Lines: [3]string{"收到：明白。\nCopy."}, Roles: [3]sub.DispatchRole{sub.Officer}, RowOpacity: [3]float64{1}, Opacity: 1}
+	if got := captionLabel(sub.Police, style, card); got != "警员：收到：明白。\nCopy." {
+		t.Fatal(got)
+	}
+	draw := core.NewDrawing(nil)
+	paintCaption(draw, core.Size{Width: 1600, Height: 900}, sub.Police, style, card, 0)
+	var fill core.Color
+	var runs []string
+	for _, op := range draw.Ops {
+		switch op.Kind {
+		case core.DrawFillColor:
+			fill = op.Color
+		case core.DrawFillText:
+			want := tint(style.Color)
+			if op.Text == "警员：" {
+				want = dispatchLabels[sub.Officer].color
+			}
+			if fill != want {
+				t.Fatalf("%q color %x, want %x", op.Text, fill, want)
+			}
+			runs = append(runs, op.Text)
+		}
+	}
+	if strings.Join(runs, "|") != "警员：|收到：明白。|Copy." {
+		t.Fatal(runs)
+	}
+	style.Language = "原文"
+	if dispatchLabel("unknown", style) != (roleLabel{}) || dispatchLabel(sub.Officer, style).prefix != "Officer: " {
+		t.Fatal("unexpected English role label")
+	}
+	style.ShowRole = false
+	if got := captionLabel(sub.Police, style, card); got != card.Lines[0] {
+		t.Fatal(got)
+	}
+}
+
 func TestDispatchSettings(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("headless preferences test")
@@ -470,7 +539,22 @@ func TestDispatchSettings(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, false) },
 		nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}),
 		nsgotest.Size(1020, 755), nsgotest.Storage(map[string]string{"studio": saved}))
+	for _, channel := range []string{"双语歌词", "路人对白", "电台与播客", "播客"} {
+		app.Press("role:button /^" + channel + "$/")
+		if app.Exists("role:switch 显示角色") {
+			t.Fatal("role switch outside police channel", channel)
+		}
+	}
 	app.Press("role:button 警用电台")
+	app.Find("label:/调度中心：附近有巡逻车吗/")
+	app.Press("role:switch 显示角色")
+	app.Find("label:/附近有巡逻车吗/")
+	if app.Exists("label:/调度中心：/") {
+		t.Fatal("role still visible")
+	}
+	app.Press("role:button 撤销")
+	app.Find("label:/调度中心：附近有巡逻车吗/")
+	app.Press("role:button 重做")
 	app.Find("text:25 pt")
 	app.Find("text:10 秒")
 	app.Focus("role:adjustable 额外停留")
@@ -478,9 +562,11 @@ func TestDispatchSettings(t *testing.T) {
 	app.Find("text:11 秒")
 	raw, _ := app.Storage().GetItem("studio")
 	var config preferences
-	if err := json.Unmarshal([]byte(raw), &config); err != nil || config.Styles[sub.Police].ExtraSeconds != 11 || config.Styles[sub.Radio].ExtraSeconds != 0 {
-		t.Fatal("police retention setting not saved independently", err, config.Styles)
+	config.Styles = sub.Defaults()
+	if err := json.Unmarshal([]byte(raw), &config); err != nil || config.Styles[sub.Police].ShowRole || config.Styles[sub.Police].ExtraSeconds != 11 || config.Styles[sub.Radio].ExtraSeconds != 0 {
+		t.Fatal("police settings not saved independently", err, config.Styles)
 	}
 	app.Press("role:button 恢复默认")
 	app.Find("text:10 秒")
+	app.Find("label:/调度中心：附近有巡逻车吗/")
 }

@@ -412,7 +412,7 @@ func (studio *studio) stage() core.Node {
 			styles := studio.config.Get().Styles
 			for kind, card := range studio.cards(styles) {
 				if styles[kind].Enabled && card.Opacity > 0 {
-					labels = append(labels, captionLabel(sub.Kind(kind), card))
+					labels = append(labels, captionLabel(sub.Kind(kind), styles[kind], card))
 				}
 			}
 			return strings.Join(labels, "\n")

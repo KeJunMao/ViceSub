@@ -77,9 +77,6 @@ func installOne(ctx context.Context, root string, item Item, base string, report
 	report("正在解压 · "+item.Title(), .52)
 	for _, name := range runtimeFiles(item.ID) {
 		path := "GameSub/" + item.ID + "/" + name
-		if item.ID == "police" && name == "unified.postings.index.json" {
-			path = "GameSub/.distribution/police/" + name
-		}
 		src, err := archive.Open(path)
 		if err != nil {
 			return err
@@ -129,7 +126,7 @@ func installOne(ctx context.Context, root string, item Item, base string, report
 func runtimeFiles(id string) []string {
 	switch id {
 	case "police":
-		return []string{"unified.engine.json", "unified.postings.index.json"}
+		return []string{"unified.engine.json"}
 	case "npc":
 		return []string{"engine.json", "conversations.json", "fingerprints.sqlite", "subtitles.zh-Hans.sqlite",
 			"npc.postings.index.json", "npc.postings.counts.npy", "npc.postings.offsets.npy", "npc.postings.packed.npy"}

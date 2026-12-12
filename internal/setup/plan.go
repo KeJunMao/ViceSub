@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,7 @@ const versionFile = ".vicesub-version"
 type Item struct {
 	Pack
 	Dir, Installed, Zip string
-	Update              bool
+	Update, Rebuild     bool
 }
 
 func (item Item) Pending() bool {
@@ -74,8 +75,9 @@ func checkDatabase(dir, id string) error {
 	return nil
 }
 
-func installed(dirs []string, id string) (string, string) {
+func installed(dirs []string, id string) (string, string, bool) {
 	var selected, version string
+	var rebuild bool
 	for _, base := range dirs {
 		if base == "" {
 			continue
@@ -92,12 +94,14 @@ func installed(dirs []string, id string) (string, string) {
 			if selected != "" && !versionDate(candidate).After(versionDate(version)) {
 				continue
 			}
-			if checkDatabase(dir, id) == nil {
+			if err := checkDatabase(dir, id); err == nil {
 				selected, version = dir, candidate
+			} else if errors.Is(err, sub.ErrPoliceIndex) {
+				rebuild = true
 			}
 		}
 	}
-	return selected, version
+	return selected, version, rebuild && selected == ""
 }
 
 func localPackages(dirs []string, version string) map[string]string {
@@ -133,7 +137,7 @@ func (release Release) Scan(root string, dirs []string, imports map[string]strin
 	var scratch int64
 	for index, pack := range release.Packages() {
 		item := Item{Pack: pack}
-		item.Dir, item.Installed = installed(dirs, pack.ID)
+		item.Dir, item.Installed, item.Rebuild = installed(dirs, pack.ID)
 		path, selected := imports[pack.ID]
 		if !selected {
 			path = local[pack.ID]

@@ -71,6 +71,9 @@ func (view view) packageList(cx *core.Scope) core.Node {
 			if installed == "" {
 				installed = "本地库"
 			}
+			if current.Rebuild {
+				return current.Version + " · 需重建警频索引"
+			}
 			if current.Update {
 				return installed + "  →  " + current.Version
 			}

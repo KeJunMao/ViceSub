@@ -1,0 +1,158 @@
+package sub
+
+import (
+	"encoding/binary"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestDispatchPeakIndex(t *testing.T) {
+	prefix := filepath.Join(t.TempDir(), "unified.postings.")
+	header := make([]byte, 128)
+	copy(header, arrayHeader)
+	points := []byte{30, 4, 37, 10}
+	if err := os.WriteFile(prefix+"peaks.npy", append(header, points...), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, offsets := range [][]uint32{{0, 0, 2}, {0, 0, 3}, {0, 3, 2}, {0, 2}} {
+		data := header
+		for _, offset := range offsets {
+			data = binary.LittleEndian.AppendUint32(data, offset)
+		}
+		if err := os.WriteFile(prefix+"peak-offsets.npy", data, 0644); err != nil {
+			t.Fatal(err)
+		}
+		lib := library{kind: Police, bits: 10}
+		err := lib.openPeaks(prefix, 1)
+		if slices.Equal(offsets, []uint32{0, 0, 2}) {
+			if err != nil || !slices.Equal(lib.referencePeaks(1), points) || lib.referencePeaks(0) != nil || lib.referencePeaks(2) != nil {
+				t.Error("incorrect reference peak boundaries", err)
+			}
+		} else if !errors.Is(err, ErrPoliceIndex) {
+			t.Error("accepted invalid reference peak offsets", offsets, err)
+		}
+		lib.close()
+	}
+}
+
+func TestDispatchPeakSupport(t *testing.T) {
+	frames := make([]spectrumFrame, 32)
+	var reference []byte
+	for frame := 2; frame <= 20; frame += 2 {
+		bin := 40 + frame
+		reference = append(reference, byte(bin), byte(frame))
+		frames[frame+3].power[bin] = 8
+	}
+	if support := comparePeaks(reference, frames[:20], -3); support.available != 8 || !support.consistent() || support.strong() {
+		t.Fatal("the prefix used future peaks or bypassed confirmation", support)
+	}
+	if support := comparePeaks(reference, frames, -3); !support.strong() {
+		t.Fatal("missed isolated peaks at a consistent offset", support)
+	}
+	if comparePeaks(reference, frames, -4).consistent() {
+		t.Fatal("matched peaks at the wrong time")
+	}
+	for frame := range frames {
+		frames[frame].power[37+frame] = 8
+	}
+	if support := comparePeaks(reference, frames, -3); support.strong() || support.transient != 0 {
+		t.Fatal("a sustained sweep passed speech verification", support)
+	}
+	support := peakSupport{matched: 12, available: 20, distinct: 0b111111, transient: 0b111111, local: 8}
+	if support.strong() {
+		t.Fatal("weak match without enough local maxima")
+	}
+	support.local, support.distinct = 12, 0b1111
+	if support.strong() {
+		t.Fatal("peaks concentrated in too few frames")
+	}
+}
+
+func TestDispatchDelayedEvidence(t *testing.T) {
+	frames := make([]spectrumFrame, 33)
+	lib := &library{kind: Police, bits: 10, cap: 4, offsets: make([]uint32, 64<<12), packed: make([]byte, 128)}
+	lib.peakOffsets = []uint32{0, 0, 10}
+	lib.peaks = make([]byte, 128)
+	for index, frame := range []int{2, 5, 8, 11, 30} {
+		for _, bin := range []int{30 + index, 50 + index} {
+			frames[frame].power[bin] = 8
+			lib.peaks = append(lib.peaks, byte(bin), byte(frame))
+		}
+	}
+	for _, bin := range []int{30, 31, 50, 51} {
+		hash := bin<<12 | 1<<6 | 3
+		lib.offsets[hash+1]++
+		lib.packed = binary.LittleEndian.AppendUint32(lib.packed, uint32(1<<10|2+3*(bin%10)))
+	}
+	for index := 1; index < len(lib.offsets); index++ {
+		lib.offsets[index] += lib.offsets[index-1]
+	}
+	start := time.Unix(100, 0)
+	engine := Engine{buckets: make([]byte, 1<<12)}
+	search := func(length int) hit {
+		engine.groups = engine.groups[:0]
+		engine.audio.frames = frames[:length]
+		return engine.searchSpeech(lib, start, start.Add(frameDuration(length+1))).discovery()
+	}
+	if search(14).id != 0 || engine.speech.id != 1 {
+		t.Fatal("an incomplete phrase should only seed the next search")
+	}
+	if candidate := search(len(frames)); !candidate.verified || candidate.id != 1 || candidate.votes != seedVotes {
+		t.Fatal("missed new evidence after the initial pairs aged out", candidate)
+	}
+	engine.Reset()
+	if search(len(frames)).id != 0 {
+		t.Fatal("the previous search survived a reset")
+	}
+	for _, enabled := range []bool{true, false} {
+		engine.speech = hit{id: 1, origin: start}
+		styles := Defaults()
+		styles[Police].Enabled = enabled
+		pcm := make([]float64, window)
+		if !enabled {
+			pcm[window-1] = 1
+		}
+		if _, err := engine.Step(pcm, start.Add(time.Second), styles); err != nil || engine.speech.id != 0 {
+			t.Fatal("retained a candidate during silence or with dispatch disabled", err)
+		}
+	}
+}
+
+func TestVerifiedDispatchWithDialogue(t *testing.T) {
+	lib := &library{kind: NPC, bits: 10, cap: 8, offsets: []uint32{0, 1, 2, 3, 4}, packed: make([]byte, 128)}
+	now := time.Unix(20, 0)
+	candidate := hit{id: 1, verified: true, votes: seedVotes, origin: now, last: now, prior: now}
+	for index := range seedVotes {
+		lib.packed = binary.LittleEndian.AppendUint32(lib.packed, uint32(2<<10|index))
+		candidate.pairs = append(candidate.pairs, vote{mark{uint32(index), index, index + 3}, 0})
+	}
+	dialogue := hit{id: 2, votes: 19, origin: now.Add(-time.Second)}
+	result := evidence{best: candidate}
+	result.excludeShared(lib, dialogue, now)
+	if result.discovery().id != candidate.id {
+		t.Fatal("independent verified dispatch was discarded during dialogue")
+	}
+	dialogue.origin = now
+	result.excludeShared(lib, dialogue, now)
+	if result.discovery().id != 0 {
+		t.Fatal("shared dialogue appeared as a separate dispatch")
+	}
+	result = evidence{best: candidate, requireConfirmation: true}
+	var state lock
+	if err := state.advance(&library{kind: Police}, result, now, 0); err != nil || state.pending.id != candidate.id || state.Track != nil {
+		t.Fatal("verification bypassed ambiguous speech confirmation", err)
+	}
+	result.runner = hit{id: 3, votes: seedVotes - 1}
+	if result.discovery().id != 0 {
+		t.Fatal("two close candidates bypassed the lead requirement")
+	}
+	result.runner = hit{}
+	result.best.votes--
+	if result.discovery().id != 0 {
+		t.Fatal("too few exact pairs supported a dispatch")
+	}
+}

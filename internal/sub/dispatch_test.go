@@ -15,6 +15,41 @@ func TestDispatchReadingTime(t *testing.T) {
 	}
 }
 
+func TestDispatchRoles(t *testing.T) {
+	now := time.Unix(100, 0)
+	style := Defaults()[Police]
+	var log DispatchLog
+	for _, role := range []DispatchRole{DispatchCenter, Officer, AirDispatch} {
+		track := &Track{Role: role, Cues: []Cue{{End: 1, Chinese: "收到。", Source: "Copy."}}}
+		log.Update(Play{Track: track, Start: now}, now, style)
+	}
+	card := log.View(now.Add(time.Second), style)
+	if card.Roles != [3]DispatchRole{DispatchCenter, Officer, AirDispatch} || card.Lines != [3]string{"收到。", "收到。", "收到。"} {
+		t.Fatal(card)
+	}
+	next := now.Add(2 * time.Second)
+	log.Update(Play{Track: &Track{Role: Tower, Cues: []Cue{{End: 1, Chinese: "收到。"}}}, Start: next}, next, style)
+	if got := log.View(next, style).Roles; got != [3]DispatchRole{Officer, AirDispatch, Tower} {
+		t.Fatal("roles must move with their reports", got)
+	}
+}
+
+func TestPoliceSourceRoles(t *testing.T) {
+	police := testLibrary(originalEngine(t), Police)
+	for id, want := range map[int]DispatchRole{
+		1: DispatchCenter, 992605: AirDispatch, 1066548: Officer, 1091975: AirOfficer,
+		1093535: Officer, 1128303: Tower, 1128458: HelicopterPA,
+	} {
+		track, err := police.load(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if track.Role != want || track.Title != "" || len(track.Cues) == 0 {
+			t.Errorf("track %d got %q, want %q", id, track.Role, want)
+		}
+	}
+}
+
 func TestDispatchLog(t *testing.T) {
 	now := time.Unix(100, 0)
 	style := Defaults()[Police]

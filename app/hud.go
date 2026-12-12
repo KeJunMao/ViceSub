@@ -19,6 +19,31 @@ func tint(hex string) core.Color {
 	return core.RGB(uint32(value))
 }
 
+type roleLabel struct {
+	prefix string
+	color  core.Color
+}
+
+var dispatchLabels = map[sub.DispatchRole]roleLabel{
+	sub.DispatchCenter: {"调度中心：", core.RGB(0x82caff)},
+	sub.AirDispatch:    {"空中调度：", core.RGB(0x73f2d0)},
+	sub.Officer:        {"警员：", core.RGB(0xffd580)},
+	sub.AirOfficer:     {"机组警员：", core.RGB(0xd9b1ff)},
+	sub.Tower:          {"机场塔台：", core.RGB(0xff91bc)},
+	sub.HelicopterPA:   {"空中喊话：", core.RGB(0xff996e)},
+}
+
+func dispatchLabel(role sub.DispatchRole, style sub.Style) roleLabel {
+	if !style.ShowRole {
+		return roleLabel{}
+	}
+	label, known := dispatchLabels[role]
+	if known && style.Language == "原文" {
+		label.prefix = string(role) + ": "
+	}
+	return label
+}
+
 type captionLine struct {
 	text string
 	font core.Font
@@ -28,6 +53,7 @@ type captionLine struct {
 type captionBlock struct {
 	lines         []captionLine
 	width, height float32
+	role          roleLabel
 }
 
 type captionBox struct {
@@ -65,7 +91,18 @@ func (block captionBlock) paint(draw *core.Drawing, left, top, opacity float32, 
 		size := float32(line.font.Size)
 		draw.SetLineWidth(max(1.5, size*.135))
 		draw.StrokeText(line.text, left, center+size*.022, line.font)
-		draw.FillText(line.text, left, center, line.font)
+		start := left
+		if prefix := block.role.prefix; prefix != "" {
+			length := min(len(prefix), len(line.text))
+			part := line.text[:length]
+			draw.SetFillColor(block.role.color).FillText(part, left, center, line.font).SetFillColor(color)
+			start += draw.MeasureText(part, line.font)
+			line.text = line.text[length:]
+			block.role.prefix = strings.TrimLeft(prefix[length:], " ")
+		}
+		if line.text != "" {
+			draw.FillText(line.text, start, center, line.font)
+		}
 		top += line.step
 	}
 }
@@ -93,7 +130,9 @@ func paintDispatch(draw *core.Drawing, card sub.Card, style sub.Style, left, spa
 		if content == "" {
 			break
 		}
-		blocks[index] = wrapCaption(draw, content, span, size)
+		label := dispatchLabel(card.Roles[index], style)
+		blocks[index] = wrapCaption(draw, label.prefix+content, span, size)
+		blocks[index].role = label
 		total += blocks[index].height + gap
 		count++
 	}
@@ -158,8 +197,13 @@ func paintCaption(draw *core.Drawing, bounds core.Size, kind sub.Kind, config su
 	return rect
 }
 
-func captionLabel(kind sub.Kind, card sub.Card) string {
+func captionLabel(kind sub.Kind, style sub.Style, card sub.Card) string {
 	if kind == sub.Police {
+		for index, text := range card.Lines {
+			if text != "" {
+				card.Lines[index] = dispatchLabel(card.Roles[index], style).prefix + text
+			}
+		}
 		return strings.TrimSpace(strings.Join(card.Lines[:], "\n"))
 	}
 	return card.Lines[1]
@@ -168,7 +212,7 @@ func captionLabel(kind sub.Kind, card sub.Card) string {
 func subtitle(kind sub.Kind, style func() sub.Style, frame func() sub.Card, previewScale float32) core.Node {
 	return core.Canvas{
 		Style:     core.Style{Position: core.Absolute, Width: core.Pct(100), Height: core.Pct(100)},
-		LabelFunc: func() string { return captionLabel(kind, frame()) },
+		LabelFunc: func() string { return captionLabel(kind, style(), frame()) },
 		Draw: func(draw *core.Drawing, bounds core.Size) {
 			paintCaption(draw, bounds, kind, style(), frame(), previewScale)
 		},

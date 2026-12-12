@@ -310,7 +310,7 @@ func TestReleaseFailure(t *testing.T) {
 func TestSpaceAndLocalSelection(t *testing.T) {
 	dir := t.TempDir()
 	downloads := Release{}.Scan(dir, nil, nil)
-	if downloads.Download != 2173654719 || downloads.Space != 1872149531+1206206184+2003592198 {
+	if downloads.Download != 2173654719 || downloads.Space != 2001693072+1206206184+2003592198 {
 		t.Fatal(downloads.Download, downloads.Space)
 	}
 	pack := Release{}.Packages()[3]

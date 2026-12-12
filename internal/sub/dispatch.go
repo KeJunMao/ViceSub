@@ -5,6 +5,27 @@ import (
 	"unicode"
 )
 
+type DispatchRole string
+
+const (
+	DispatchCenter DispatchRole = "Dispatch"
+	AirDispatch    DispatchRole = "Air Dispatch"
+	Officer        DispatchRole = "Officer"
+	AirOfficer     DispatchRole = "Air Officer"
+	Tower          DispatchRole = "Tower"
+	HelicopterPA   DispatchRole = "Helicopter PA"
+)
+
+var dispatchVariants = map[string]DispatchRole{
+	"central_approx_v1":             DispatchCenter,
+	"heli_approx_v1":                AirDispatch,
+	"officers_generic_candidate_v1": Officer,
+	"officers_raw_v1":               Officer,
+	"officers_heli_candidate_v1":    AirOfficer,
+	"aviation_atc_heli_v1":          Tower,
+	"aviation_pa_heli_v1":           HelicopterPA,
+}
+
 type dispatchEntry struct {
 	play      Play
 	confirmed time.Time
@@ -41,7 +62,8 @@ func (log DispatchLog) timeline(style Style) (lines [3]string, starts [3]time.Ti
 			break
 		}
 		cue := entry.play.Track.Cues[0]
-		lines[index] = cue.Text(style.Language)
+		text := cue.Text(style.Language)
+		lines[index] = text
 		origin := entry.play.Start.Add(time.Duration(style.Offset) * time.Millisecond)
 		start := origin.Add(time.Duration(cue.Start * float64(time.Second)))
 		if start.Before(entry.confirmed) {
@@ -49,7 +71,7 @@ func (log DispatchLog) timeline(style Style) (lines [3]string, starts [3]time.Ti
 		}
 		starts[index] = start
 		end := origin.Add(time.Duration(cue.End * float64(time.Second)))
-		if earliest := start.Add(readingTime(lines[index])); end.Before(earliest) {
+		if earliest := start.Add(readingTime(text)); end.Before(earliest) {
 			end = earliest
 		}
 		if end.After(until) {
@@ -102,6 +124,7 @@ func (log DispatchLog) View(now time.Time, style Style) Card {
 			continue
 		}
 		card.Lines[count] = text
+		card.Roles[count] = log.entries[index].play.Track.Role
 		card.RowOpacity[count] = min(1, now.Sub(starts[index]).Seconds()/.09, until.Sub(now).Seconds()/.35)
 		card.Opacity = 1
 		count++

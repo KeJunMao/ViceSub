@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/bits"
 	"slices"
+	"sort"
 	"time"
 )
 
@@ -12,6 +13,7 @@ type hit struct {
 	id, votes           int
 	origin, prior, last time.Time
 	pairs               []vote
+	compact, verified   bool
 }
 
 type evidence struct {
@@ -26,16 +28,18 @@ type lock struct {
 }
 
 type Engine struct {
-	libs    []*library
-	locks   [Count]lock
-	buckets []byte
-	seeds   [1 << 12]int
-	groups  []alignment
-	main    spectrumCache
-	probe   spectrumCache
-	audio   analyzer
-	silent  time.Time
-	burst   time.Time
+	libs             []*library
+	locks            [Count]lock
+	buckets          []byte
+	seeds            [1 << 12]int
+	groups           []alignment
+	main             spectrumCache
+	probe            spectrumCache
+	audio            analyzer
+	silent           time.Time
+	burst            time.Time
+	speech           hit
+	previousDispatch Play
 }
 
 const (
@@ -44,6 +48,8 @@ const (
 	priorLimit         = 600 * time.Millisecond
 	seedVotes          = 4
 	pendingLimit       = 750 * time.Millisecond
+	dispatchWindow     = 1400 * time.Millisecond
+	dispatchVotes      = 6
 )
 
 func (engine *Engine) AnalysisInterval(styles Styles) time.Duration {
@@ -84,6 +90,8 @@ func (engine *Engine) Reset() {
 	engine.probe.reset()
 	engine.silent = time.Time{}
 	engine.burst = time.Time{}
+	engine.speech = hit{}
+	engine.previousDispatch = Play{}
 }
 
 func (candidate hit) follows(current Play) bool {
@@ -106,6 +114,9 @@ func (result *evidence) consider(candidate hit, current Play) {
 
 func (result evidence) discovery() hit {
 	best, runner := result.best.votes, result.runner.votes
+	if (result.best.compact || result.best.verified) && best >= seedVotes && best >= runner*2 {
+		return result.best
+	}
 	clearLead := best*100 >= runner*155 || best-runner >= 32 && best*3 >= runner*4
 	if best < 9 || !clearLead {
 		return hit{}
@@ -138,22 +149,37 @@ func (candidate hit) marks() map[mark]bool {
 	return used
 }
 
-func (lib *library) contains(pair mark, id, center int) bool {
+func (lib *library) lookup(pair mark, id, center, tolerance int) (int, bool) {
 	mask := uint32(1<<lib.bits - 1)
-	for data := lib.postings(pair.hash); len(data) > 0; data = data[4:] {
+	frame := pair.frame + center
+	if frame < -tolerance || frame > int(mask)+tolerance {
+		return 0, false
+	}
+	data := lib.postings(pair.hash)
+	if lib.kind == Police {
+		key := uint32(id<<lib.bits | max(0, frame-tolerance))
+		pos := sort.Search(len(data)/4, func(index int) bool {
+			return binary.LittleEndian.Uint32(data[index*4:]) >= key
+		})
+		if pos == len(data)/4 {
+			return 0, false
+		}
+		data = data[pos*4 : pos*4+4]
+	}
+	for ; len(data) > 0; data = data[4:] {
 		value := binary.LittleEndian.Uint32(data)
 		if int(value>>lib.bits) == id {
 			offset := int(value&mask) - pair.frame
-			if offset >= center-2 && offset <= center+2 {
-				return true
+			if offset >= center-tolerance && offset <= center+tolerance {
+				return offset, true
 			}
 		}
 	}
-	return false
+	return 0, false
 }
 
 func (candidate hit) overlapsSpeech(speech hit) bool {
-	if candidate.votes < 9 || speech.votes < 5 || candidate.origin.Sub(speech.origin).Abs() > alignmentTolerance {
+	if candidate.votes < seedVotes || speech.votes < 5 || candidate.origin.Sub(speech.origin).Abs() > alignmentTolerance {
 		return false
 	}
 	used := speech.marks()
@@ -169,23 +195,56 @@ func (candidate hit) overlapsSpeech(speech hit) bool {
 	return false
 }
 
+func (candidate hit) sharedSpeech(lib *library) bool {
+	mask := uint32(1<<lib.bits - 1)
+	type support struct{ count, last int }
+	counts := make(map[int]support)
+	required := len(candidate.pairs)/2 + 1
+	for index, pair := range candidate.pairs {
+		for data := lib.postings(pair.hash); len(data) > 0; data = data[4:] {
+			value := binary.LittleEndian.Uint32(data)
+			offset := int(value&mask) - pair.frame
+			if offset < pair.offset-1 || offset > pair.offset+1 {
+				continue
+			}
+			id := int(value >> lib.bits)
+			shared := counts[id]
+			if shared.last != index+1 {
+				shared.count++
+				shared.last = index + 1
+				counts[id] = shared
+				if shared.count >= required {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (candidate hit) independent(lib *library, id, center, required int) bool {
+	for _, pair := range candidate.pairs {
+		if _, found := lib.lookup(pair.mark, id, center, 2); !found {
+			required--
+			if required == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (result *evidence) excludeShared(lib *library, stronger hit, start time.Time) {
 	if stronger.id == 0 {
 		return
 	}
 	center := frameOffset(start.Sub(stronger.origin))
 	for _, candidate := range []*hit{&result.best, &result.continuation} {
-		unique := 0
 		required := min(9, max(5, len(candidate.pairs)/2+1))
-		for _, pair := range candidate.pairs {
-			if !lib.contains(pair.mark, stronger.id, center) {
-				unique++
-				if unique == required {
-					break
-				}
-			}
+		if candidate.verified && len(candidate.pairs) == seedVotes {
+			required = seedVotes
 		}
-		if unique < required {
+		if !candidate.independent(lib, stronger.id, center, required) {
 			*candidate = hit{}
 		}
 	}
@@ -205,6 +264,51 @@ func frameOffset(duration time.Duration) int {
 	return int(duration.Round(step) / step)
 }
 
+func (candidate hit) compactSpeech(start, now time.Time) bool {
+	if len(candidate.pairs) < dispatchVotes || now.Sub(candidate.origin) > dispatchWindow {
+		return false
+	}
+	center := frameOffset(start.Sub(candidate.origin))
+	var anchors, endpoints, frequencies uint64
+	aligned, first, last := 0, Buffer/hop, 0
+	low, high := window/2, 0
+	for _, pair := range candidate.pairs {
+		if pair.offset != center {
+			continue
+		}
+		aligned++
+		first, last = min(first, pair.frame), max(last, pair.end)
+		anchors |= 1 << (pair.frame & 63)
+		endpoints |= 1 << (pair.end & 63)
+		source, target := pair.bins()
+		frequencies |= 1<<(source&63) | 1<<(target&63)
+		low, high = min(low, source, target), max(high, source, target)
+	}
+	return aligned >= dispatchVotes && aligned*3 >= len(candidate.pairs)*2 && last-first >= 9 && high-low >= 12 &&
+		now.Sub(start.Add(frameDuration(last+1))) <= recentLimit &&
+		bits.OnesCount64(anchors) >= 3 && bits.OnesCount64(endpoints) >= 3 &&
+		bits.OnesCount64(anchors|endpoints) >= 6 && bits.OnesCount64(frequencies) >= 5
+}
+
+func (candidate hit) hasTransientPeaks(frames []spectrumFrame) bool {
+	var distinct [4]int
+	count := 0
+	for _, pair := range candidate.pairs {
+		source, target := pair.bins()
+		for _, peak := range [...]point{{pair.frame, source}, {pair.end, target}} {
+			if slices.Contains(distinct[:count], peak.frame) || peak.sustained(frames) {
+				continue
+			}
+			distinct[count] = peak.frame
+			count++
+			if count == len(distinct) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func score(kind Kind, id int, votes []vote, start, now time.Time) hit {
 	var anchors, endpoints, frequencies uint64
 	var total, first, final, prior, last int
@@ -221,7 +325,7 @@ func score(kind Kind, id int, votes []vote, start, now time.Time) hit {
 			prior = pair.end
 		}
 	}
-	if final-first < 6 || bits.OnesCount64(anchors) < 3 || bits.OnesCount64(endpoints) < 3 || bits.OnesCount64(frequencies) < 3 {
+	if bits.OnesCount64(anchors) < 3 || bits.OnesCount64(endpoints) < 3 || bits.OnesCount64(frequencies) < 3 {
 		return hit{}
 	}
 	meanOffset := float64(total) / float64(len(votes))
@@ -232,6 +336,13 @@ func score(kind Kind, id int, votes []vote, start, now time.Time) hit {
 		last:   start.Add(frameDuration(last + 1)),
 	}
 	if now.Sub(candidate.prior) > priorLimit || now.Sub(candidate.last) > recentLimit {
+		return hit{}
+	}
+	if (kind == Police || kind == NPC && candidate.votes >= 12) && candidate.compactSpeech(start, now) {
+		candidate.compact = true
+		return candidate
+	}
+	if final-first < 6 {
 		return hit{}
 	}
 	span := 12
@@ -282,6 +393,14 @@ func (group *alignment) add(query mark, offset int) {
 	group.pairs = append(group.pairs, vote{query, offset})
 }
 
+func (group *alignment) refine(lib *library, marks []mark) {
+	for _, query := range marks {
+		if offset, found := lib.lookup(query, group.id, group.center, 1); found {
+			group.add(query, offset)
+		}
+	}
+}
+
 func (engine *Engine) findAlignments(lib *library, marks []mark, age time.Duration) {
 	buckets := engine.buckets
 	if lib.kind != Police {
@@ -293,7 +412,7 @@ func (engine *Engine) findAlignments(lib *library, marks []mark, age time.Durati
 	mask := uint32(1<<lib.bits - 1)
 	for _, query := range marks {
 		since := age - frameDuration(query.end+1)
-		if lib.kind == Police && since > 1400*time.Millisecond {
+		if lib.kind == Police && since > dispatchWindow {
 			continue
 		}
 		increment := byte(1)
@@ -352,11 +471,9 @@ func (engine *Engine) match(lib *library, start, now time.Time, results *[Count]
 	}
 	firstGroup := len(engine.groups)
 	engine.findAlignments(lib, marks, now.Sub(start))
-	if lib.kind != Police {
-		engine.seedPending(lib.kind, start, now)
-		if lib.kind == Radio {
-			engine.seedPending(Podcast, start, now)
-		}
+	engine.seedPending(lib.kind, start, now)
+	if lib.kind == Radio {
+		engine.seedPending(Podcast, start, now)
 	}
 	if len(engine.groups) == firstGroup {
 		return
@@ -371,7 +488,11 @@ func (engine *Engine) match(lib *library, start, now time.Time, results *[Count]
 			continue
 		}
 		kind := lib.channel(group.id)
-		results[kind].consider(score(kind, group.id, group.pairs, start, now), engine.locks[kind].Play)
+		candidate := score(kind, group.id, group.pairs, start, now)
+		if kind == Police && candidate.follows(engine.previousDispatch) {
+			continue
+		}
+		results[kind].consider(candidate, engine.locks[kind].Play)
 	}
 }
 
@@ -392,7 +513,7 @@ func (engine *Engine) refine(lib *library, groups []alignment, start, now time.T
 		kind := lib.channel(group.id)
 		preliminary.consider(score(kind, group.id, group.pairs, start, now), Play{})
 		pending := engine.locks[kind].pending
-		if pending.id == group.id && now.Sub(pending.last) <= pendingLimit && group.id != 0 {
+		if kind == Police || pending.id == group.id && now.Sub(pending.last) <= pendingLimit && group.id != 0 {
 			recheck = true
 		}
 	}
@@ -400,9 +521,24 @@ func (engine *Engine) refine(lib *library, groups []alignment, start, now time.T
 	if (!recheck && best.votes < seedVotes) || (best.votes >= 16 && preliminary.discovery().id != 0) {
 		return
 	}
+	if lib.kind == Police {
+		var recovery []mark
+		if best.votes < 9 && !best.follows(engine.locks[Police].Play) {
+			recovery = engine.audio.recoveryPairs()
+		}
+		for index := range groups {
+			group := &groups[index]
+			if len(group.pairs) < seedVotes {
+				continue
+			}
+			group.refine(lib, engine.audio.extra)
+			group.refine(lib, recovery)
+		}
+		return
+	}
 	engine.collect(lib, engine.audio.extra)
 	kind := lib.channel(best.id)
-	if kind == Police || best.follows(engine.locks[kind].Play) || kind != NPC && best.votes >= 9 {
+	if best.follows(engine.locks[kind].Play) || kind != NPC && best.votes >= 9 {
 		return
 	}
 	engine.collect(lib, engine.audio.recoveryPairs())
@@ -440,7 +576,7 @@ func needsLibrary(kind Kind, styles Styles) bool {
 }
 
 func (engine *Engine) detectBurst(pcm []float64, now time.Time, enabled bool) {
-	if !enabled || now.Sub(engine.burst) > 1400*time.Millisecond {
+	if !enabled || now.Sub(engine.burst) > dispatchWindow {
 		engine.burst = time.Time{}
 	}
 	if enabled && engine.burst.IsZero() && staticBurst(pcm) {
@@ -466,6 +602,9 @@ func (engine *Engine) probeDispatch(pcm []float64, now time.Time, full *evidence
 		if lib.kind == Police || lib.kind == NPC {
 			engine.match(lib, start, now, &short)
 		}
+		if lib.kind == Police {
+			engine.verifyDispatch(lib, start, &short[Police])
+		}
 	}
 	engine.filterChannels(&short, start)
 	candidate := short[Police].discovery()
@@ -482,7 +621,63 @@ func (engine *Engine) probeDispatch(pcm []float64, now time.Time, full *evidence
 	full.consider(short[Police].runner, engine.locks[Police].Play)
 }
 
+func (engine *Engine) recoverDispatch(lib *library, start, now time.Time, result *evidence) {
+	analysis := &engine.audio
+	analysis.points = analysis.transients()
+	if len(analysis.points) < 6 || len(analysis.points) > transientFrames*5 {
+		return
+	}
+	analysis.marks, analysis.extra = pairPeaks(analysis.marks[:0], analysis.extra[:0], analysis.points, 24, 5)
+	if len(analysis.marks) < seedVotes {
+		return
+	}
+	first := len(engine.groups)
+	clear(engine.seeds[:])
+	clear(engine.buckets)
+	mask := uint32(1<<lib.bits - 1)
+	for _, query := range analysis.marks {
+		recent := now.Sub(start)-frameDuration(query.end+1) <= recentLimit
+		for data := lib.postings(query.hash); len(data) > 0; data = data[4:] {
+			value := binary.LittleEndian.Uint32(data)
+			offset := int(value&mask) - query.frame
+			if offset+len(analysis.frames) > transientFrames {
+				continue
+			}
+			id := int(value >> lib.bits)
+			bucket := (id*2654435761 + offset) & (len(engine.buckets) - 1)
+			count := engine.buckets[bucket]
+			if count < 255 {
+				engine.buckets[bucket]++
+			}
+			if count >= seedVotes-1 && recent {
+				engine.seed(id, offset)
+				if len(engine.groups)-first > 32 {
+					return
+				}
+			}
+		}
+	}
+	var recovered evidence
+	for index := first; index < len(engine.groups); index++ {
+		group := &engine.groups[index]
+		group.refine(lib, analysis.marks)
+		if len(group.pairs) < seedVotes {
+			continue
+		}
+		group.refine(lib, analysis.extra)
+		recovered.consider(score(Police, group.id, group.pairs, start, now), Play{})
+	}
+	if recovered.best.compact && !recovered.best.follows(engine.previousDispatch) {
+		result.consider(recovered.best, engine.locks[Police].Play)
+		result.consider(recovered.runner, engine.locks[Police].Play)
+	}
+}
+
 func (engine *Engine) filterChannels(matches *[Count]evidence, start time.Time) {
+	dispatch := matches[Police].discovery()
+	if dispatch.id != 0 && !dispatch.verified && !dispatch.follows(engine.locks[Police].Play) && len(engine.audio.frames) > 0 && !dispatch.hasTransientPeaks(engine.audio.frames) {
+		matches[Police].best = hit{}
+	}
 	for _, lib := range engine.libs {
 		switch lib.kind {
 		case Music:
@@ -491,6 +686,10 @@ func (engine *Engine) filterChannels(matches *[Count]evidence, start time.Time) 
 			matches[Podcast].excludeShared(lib, song, start)
 		case NPC:
 			matches[Police].excludeShared(lib, matches[NPC].discovery(), start)
+			candidate := matches[Police].discovery()
+			if candidate.id != 0 && !candidate.follows(engine.locks[Police].Play) && candidate.sharedSpeech(lib) {
+				matches[Police].best = hit{}
+			}
 		}
 	}
 }
@@ -517,16 +716,27 @@ func (engine *Engine) Step(pcm []float64, now time.Time, styles Styles) (Plays, 
 	engine.audio.landmarks(grid.frames, false)
 	engine.groups = engine.groups[:0]
 	var matches [Count]evidence
+	var police *library
 	for _, lib := range engine.libs {
 		if !needsLibrary(lib.kind, styles) {
 			continue
 		}
 		engine.match(lib, start, now, &matches)
+		if lib.kind == Police {
+			police = lib
+		}
+	}
+	if police != nil {
+		engine.refineDispatch(police, start, now, &matches[Police])
 	}
 	engine.filterChannels(&matches, start)
 	matches[Podcast].resolveIntro(start, now)
 	matches[Police].requireConfirmation = matches[Police].best.overlapsSpeech(matches[NPC].best)
 	engine.probeDispatch(pcm, now, &matches[Police])
+	if police == nil || matches[Police].discovery().id != 0 {
+		engine.speech = hit{}
+	}
+	previous := engine.locks[Police].Play
 	for _, lib := range engine.libs {
 		for _, kind := range []Kind{lib.kind, Podcast} {
 			if kind == Podcast && lib.kind != Radio {
@@ -546,6 +756,11 @@ func (engine *Engine) Step(pcm []float64, now time.Time, styles Styles) (Plays, 
 	if plays[NPC].Track != nil && plays[Police].Track != nil && plays[NPC].Track.Audio == plays[Police].Track.Audio {
 		plays[Police] = Play{}
 		engine.locks[Police] = lock{}
+	}
+	if police == nil {
+		engine.previousDispatch = Play{}
+	} else if previous.Track != nil && plays[Police].Track != nil && previous.Track != plays[Police].Track {
+		engine.previousDispatch = previous
 	}
 	if plays[Radio].Track != nil && plays[Podcast].Track != nil {
 		older, newer := Radio, Podcast
@@ -595,9 +810,16 @@ func (state *lock) advance(lib *library, result evidence, now time.Time, offset 
 		state.pending = hit{}
 		return nil
 	}
-	earlyDispatch := lib.kind == Police && candidate.votes >= 12 && candidate.votes >= 3*result.runner.votes &&
-		now.Sub(candidate.last) <= 180*time.Millisecond && now.Sub(candidate.prior) <= 300*time.Millisecond
-	if continuous || result.requireConfirmation || candidate.votes < 16 && !earlyDispatch {
+	early := false
+	if now.Sub(candidate.last) <= 180*time.Millisecond && now.Sub(candidate.prior) <= 300*time.Millisecond {
+		switch lib.kind {
+		case Police:
+			early = candidate.verified || (candidate.votes >= 12 || candidate.compact && candidate.votes >= 8) && candidate.votes >= 3*result.runner.votes
+		case NPC:
+			early = candidate.compact && candidate.votes >= 12 && candidate.votes >= 2*result.runner.votes
+		}
+	}
+	if continuous || result.requireConfirmation || candidate.votes < 16 && !early {
 		if state.pending.id != candidate.id || state.pending.origin.Sub(candidate.origin).Abs() > 100*time.Millisecond {
 			candidate.pairs = nil
 			state.pending = candidate

@@ -92,6 +92,35 @@ type mark struct {
 	frame, end int
 }
 
+func (pair mark) bins() (int, int) {
+	return FingerprintBins(pair.hash)
+}
+
+func FingerprintBins(hash uint32) (int, int) {
+	source := int(hash >> 12 & 255)
+	delta := int(hash >> 6 & 63)
+	if delta >= 32 {
+		delta -= 64
+	}
+	return source, source + delta
+}
+
+func (peak point) sustained(frames []spectrumFrame) bool {
+	level := frames[peak.frame].power[peak.bin] - 1.1
+	for _, delta := range [...]int{-2, -1, 1, 2} {
+		neighbor := peak.frame + delta
+		if neighbor < 0 || neighbor >= len(frames) {
+			continue
+		}
+		radius := 4 * max(delta, -delta)
+		band := &frames[neighbor].power
+		if slices.Max(band[max(0, peak.bin-radius):min(len(band), peak.bin+radius+1)]) < level {
+			return false
+		}
+	}
+	return true
+}
+
 type envelope [window / 2]float64
 
 func (mask *envelope) decay(factor float64) {
@@ -314,6 +343,36 @@ func (analysis *analyzer) recoveryPairs() []mark {
 	return analysis.recovery
 }
 
+const transientFrames = 36
+
+func (analysis *analyzer) transients() []peak {
+	frames := analysis.frames
+	peaks := analysis.points[:0]
+	for frame := max(0, len(frames)-transientFrames); frame < len(frames); frame++ {
+		band := &frames[frame].power
+		var floor float64
+		for _, level := range band {
+			floor += level
+		}
+		floor /= float64(len(band))
+		for bin := 2; bin < len(band)-2; bin++ {
+			level := band[bin]
+			if level < floor+2.1 || level < band[bin-1] || level <= band[bin+1] || level < band[bin-2] || level <= band[bin+2] {
+				continue
+			}
+			if frame > 0 && level <= slices.Max(frames[frame-1].power[bin-2:bin+3]) ||
+				frame+1 < len(frames) && level < slices.Max(frames[frame+1].power[bin-2:bin+3]) {
+				continue
+			}
+			current := point{frame, bin}
+			if !current.sustained(frames) {
+				peaks = append(peaks, peak{current, level >= floor+2.5})
+			}
+		}
+	}
+	return peaks
+}
+
 func pairPeaks(marks, extra []mark, points []peak, limit, primary int) ([]mark, []mark) {
 	for index, anchor := range points {
 		paired := 0
@@ -323,7 +382,7 @@ func pairPeaks(marks, extra []mark, points []peak, limit, primary int) ([]mark, 
 				break
 			}
 			diff := target.bin - anchor.bin
-			if delay < 2 || diff < -30 || diff > 30 {
+			if delay < 2 || diff < -30 || diff > 30 || anchor.bin == 0 && target.bin == 0 {
 				continue
 			}
 			paired++
