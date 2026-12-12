@@ -24,6 +24,7 @@ const (
 	options
 	processes
 	diagnostics
+	updateDetails
 	welcome
 	language
 	prepare
@@ -66,6 +67,7 @@ type application struct {
 	stopSave          func() bool
 	savePending       bool
 	crash             *core.Signal[crashInfo]
+	updates           *appUpdates
 	seenCrash         *core.Signal[string]
 	progress          *core.Signal[float64]
 	imports           map[string]string
@@ -134,6 +136,7 @@ func newApplication(cx *core.Scope, detect bool) *application {
 			app.stop()
 		}
 	})
+	app.initUpdates(core.App())
 	app.overlay()
 	if detect {
 		app.loadCrash()

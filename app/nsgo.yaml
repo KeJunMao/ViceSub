@@ -1,6 +1,6 @@
 name: ViceSub
 id: dev.nsgo.vicesub
-version: 0.2.6
+version: 0.2.7
 icon:
   png: assets/Icon.png
 
@@ -12,3 +12,10 @@ build:
   output: ../dist
   open: false
   targets: [windows_x64]
+
+release:
+  github: KeJunMao/ViceSub
+
+updates:
+  key: 3GCF+1jDWNQ+6Muznoajbp8ByIV217BZ6ThpBk0gLnQ=
+  automatic: false

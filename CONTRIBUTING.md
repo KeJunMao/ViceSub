@@ -41,3 +41,18 @@ go test -count=1 ./internal/sub ./app
 ## 发布
 
 [Windows 工作流](.github/workflows/windows.yml) 会在推送和 PR 时测试并打包。更新 [app/nsgo.yaml](app/nsgo.yaml) 中的版本号，推送同版本的 `vX.Y.Z` 标签即可发布 GitHub Release。
+
+Windows 正式版通过 WinSparkle 更新。`updates.automatic` 保持关闭，由 ViceSub 安排静默检查。`release.github` 和 `internal/update` 中的仓库地址应保持一致。标签构建会提取上次发布以来最近 20 条非合并提交的标题作为更新说明，发布安装包、`.sha256` 和 `appcast-windows_x64.xml`。发布前会检查版本、安装包地址、大小、校验和与 Ed25519 签名。普通构建及 PR 不需要私钥。
+
+发布私钥保存在 Actions Secret `NSGO_UPDATES_KEY`，公钥由 `updates.key` 固定。独立发行时用 `go tool nsgo keygen` 创建自己的密钥对，备份私钥并仅将公钥提交到仓库。更换公钥会影响已安装版本的验签，请勿在每次发布时重新生成。更新签名与 Windows Authenticode 代码签名相互独立。
+
+本地验证时，在受信任的终端中通过环境变量提供 `NSGO_UPDATES_KEY`，从仓库根目录执行以下命令。使用独立的输出目录，避免读到旧安装包。
+
+```powershell
+Push-Location app
+go tool nsgo build -target windows_x64 -output ../dist/update-check -release-notes ../README.md
+Pop-Location
+$env:VICESUB_RELEASE_DIR = Join-Path $PWD 'dist/update-check/releases'
+go test -count=1 -run '^TestPublishedFeed$' ./internal/update
+Remove-Item Env:VICESUB_RELEASE_DIR
+```

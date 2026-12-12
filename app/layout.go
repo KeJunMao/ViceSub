@@ -28,46 +28,104 @@ func (view view) tool(label string, symbol *core.SVG, press func()) base.Button 
 
 func (view view) dialog(id int, title string, height core.Points, render func(*core.Scope) core.Node) core.Node {
 	return core.Show{When: func() bool { return view.page.Get() == id }, Then: func(cx *core.Scope) core.Node {
-		header := row(view.title(title, 22), gap(), view.tool("关闭", lucide.X(), view.goTo(home)))
+		back := view.goTo(home)
+		if id == updateDetails {
+			back = view.goTo(options)
+		}
+		width := core.Points(686)
+		closeButton := view.tool("关闭", lucide.X(), back)
+		if id == options || id == updateDetails {
+			width = 566
+			closeButton.Style.Background = view.inset
+			closeButton.Style.CornerRadius = 17
+			closeButton.Style.Hover = &core.Style{Background: view.track.Faded(.65)}
+			closeButton.Children = []core.Node{icon(lucide.X(), 16, view.muted)}
+		}
+		header := row(view.title(title, 22), gap(), closeButton)
 		content := render(cx)
-		if id == resources {
+		switch id {
+		case resources:
 			header = view.libraryHeader(title)
-		} else {
+		case updateDetails:
+			width = 506
+			header = view.updateHeader(closeButton)
+		default:
 			content = core.Scroll{Style: core.Style{FlexShrink: core.Shrink(1)}, Children: []core.Node{content}}
 		}
-		return base.Dialog{DefaultOpen: true, Label: title, Animation: core.ModalFade, OnOpenChange: func(open bool, _ base.Reason) {
+		animation := core.ModalFade
+		if cx.Env().ReduceMotion() {
+			animation = core.ModalNone
+		}
+		return base.Dialog{DefaultOpen: true, Label: title, Animation: animation, OnOpenChange: func(open bool, _ base.Reason) {
 			if !open {
-				view.page.Set(home)
+				back()
 			}
 		}, BackdropStyle: core.Style{Background: core.RGBA(0x0b0814, .62)},
 			PopupStyleFunc: func() core.Style {
-				return core.Style{Width: core.Pt(686), MaxHeight: core.Pt(min(height, cx.Env().Window().Height-40)),
+				return core.Style{Width: core.Pt(width), MaxHeight: core.Pt(min(height, cx.Env().Window().Height-40)),
 					CornerRadius: 22, Padding: core.All(22), Gap: 16, Background: view.pageBG, Overflow: core.Hidden}
 			},
 			Children: []core.Node{header, content}}
 	}}
 }
 
-func (view view) preferences(cx *core.Scope) core.Node {
-	guide := view.action("新手引导", lucide.BookOpen(), view.goTo(welcome))
-	guide.Disabled = view.busy
-	version := core.App().Version
-	if version == "" {
-		version = "开发版"
+func (view view) settingGroup(first, second core.Node) core.View {
+	card := view.card(first)
+	card.Style.Gap, card.Style.Padding, card.Style.CornerRadius = 0, core.Symmetric(2, 16), 16
+	if second != nil {
+		divider := view.divider()
+		divider.Style.Margin.Left = 30
+		card.Children = append(card.Children, divider, second)
 	}
-	return stack(16, view.card(
-		row(icon(lucide.Moon(), 19, view.muted), strong("深色模式", 14, view.ink), gap(),
+	return card
+}
+
+func (view view) settingRow(symbol *core.SVG, label string, detail func() string, control core.Node) core.View {
+	name := strong(label, 14, view.ink)
+	content := flexible(name)
+	if detail != nil {
+		description := dynamic(detail, 13, view.muted)
+		description.MaxLines = 2
+		description.Role = core.RoleStatus
+		content.Children = append(content.Children, description)
+	}
+	entry := row(icon(symbol, 18, view.muted), content)
+	if control != nil {
+		entry.Children = append(entry.Children, control)
+	}
+	entry.Style.MinHeight = core.Pt(48)
+	if detail != nil {
+		entry.Style.MinHeight = core.Pt(64)
+	}
+	entry.Style.Padding = core.Symmetric(8, 0)
+	return entry
+}
+
+func (view view) settingLink(label string, press func()) base.Button {
+	button := view.link(label, nil, press)
+	button.Children = append(button.Children, icon(lucide.ChevronRight(), 15, view.muted))
+	button.Style.Padding = core.Symmetric(9, 4)
+	return button
+}
+
+func (view view) preferences(cx *core.Scope) core.Node {
+	guide := view.link("新手引导", lucide.BookOpen(), view.goTo(welcome))
+	guide.Disabled = view.busy
+	return stack(12, view.settingGroup(
+		view.settingRow(lucide.Moon(), "深色模式", nil,
 			ui.Switch{Label: "深色模式", Checked: func() bool { return view.config.Get().Night },
 				OnChange: func(on bool) { view.edit(func(config *preferences) { config.Night = on }) }}),
-		view.divider(), row(icon(lucide.PictureInPicture2(), 19, view.muted), strong("切到其他窗口时继续显示字幕", 14, view.ink), gap(),
+		view.settingRow(lucide.PictureInPicture2(), "切到其他窗口时继续显示字幕", nil,
 			ui.Switch{Label: "切出后继续显示", Checked: func() bool { return view.config.Get().Background },
 				OnChange: func(on bool) { view.edit(func(config *preferences) { config.Background = on }) }})),
-		view.card(row(icon(lucide.Gamepad2(), 19, view.muted), flexible(view.title("游戏连接", 15),
-			dynamic(func() string { return view.config.Get().Process + "   ·   " + view.status.Get().Message }, 13, view.muted)),
-			view.link("选择进程", lucide.ChevronRight(), view.goTo(processes))),
-			view.divider(), row(icon(lucide.Database(), 19, view.muted), flexible(view.title("字幕资源", 15),
-				dynamic(view.resourceStatus, 13, view.muted)), view.link("管理资源", lucide.ChevronRight(), view.goTo(resources)))),
-		row(guide, view.link("闪退与反馈", nil, view.goTo(diagnostics)), gap(), text("ViceSub   "+version, 13, view.muted)))
+		view.settingGroup(
+			view.settingRow(lucide.Gamepad2(), "游戏连接", func() string {
+				return view.config.Get().Process + "  ·  " + view.status.Get().Message
+			}, view.settingLink("选择进程", view.goTo(processes))),
+			view.settingRow(lucide.Database(), "字幕资源", view.resourceStatus, view.settingLink("管理资源", view.goTo(resources)))),
+		view.updateCard(cx),
+		row(guide, view.link("闪退与反馈", lucide.MessageCircle(), view.goTo(diagnostics)), gap(),
+			view.link("GitHub", lucide.ExternalLink(), view.openReleases)))
 }
 
 func (view view) workspace(cx *core.Scope) core.Node {
@@ -118,7 +176,8 @@ func (view view) workspace(cx *core.Scope) core.Node {
 				box(core.Style{Height: core.Pt(14)}))
 		}),
 		view.dialog(resources, "资源库", 740, view.library),
-		view.dialog(options, "设置", 510, view.preferences),
+		view.dialog(options, "设置", 640, view.preferences),
+		view.dialog(updateDetails, "发现新版本", 540, view.updateInfo),
 		view.dialog(diagnostics, "闪退与反馈", 600, view.feedback),
 		view.dialog(processes, "游戏连接", 680, view.picker))
 }
@@ -225,12 +284,29 @@ func (studio *studio) header() core.Node {
 		func() core.Node { return studio.tool("暂停识别", lucide.Pause(), toggle) })
 	assets := studio.button("资源库", studio.goTo(resources), icon(lucide.Database(), 17, studio.muted), strong("资源库", 14, studio.ink))
 	assets.Style.Background = 0
+	settings := studio.tool("设置", lucide.Settings(), studio.goTo(options))
+	settings.HintFunc = func() string {
+		if studio.hasUpdate() {
+			return "有新版本可用"
+		}
+		return ""
+	}
+	settings.Tooltip = dynamic(func() string {
+		if studio.hasUpdate() {
+			return "设置 · 有新版本可用"
+		}
+		return "设置"
+	}, 12, studio.ink)
+	settings.Children = append(settings.Children, when(studio.hasUpdate, func() core.Node {
+		return core.View{TestID: "update-dot", Style: core.Style{Position: core.Absolute, Top: core.Pt(2), Right: core.Pt(2),
+			Width: core.Pt(8), Height: core.Pt(8), CornerRadius: 4, Background: studio.fill}}
+	}))
 	return box(core.Style{Height: core.Pt(72), Direction: core.Row, Padding: core.Symmetric(0, 24), AlignItems: core.AlignCenter, Gap: 10},
 		mark(36), studio.title("ViceSub", 21), box(core.Style{Width: core.Pt(10)}), status, pause, gap(),
 		when(studio.unreadCrash, func() core.Node {
 			return studio.link("查看闪退报告", nil, studio.goTo(diagnostics))
 		}), assets, box(core.Style{Width: core.Pt(1), Height: core.Pt(19), Background: studio.line}),
-		studio.tool("设置", lucide.Settings(), studio.goTo(options)))
+		settings)
 }
 
 func (studio *studio) statusMessage() string {
