@@ -91,9 +91,6 @@ func (track *Track) lyrics(index int, elapsed float64, language string) Card {
 	}
 	cue := cues[index]
 	next := index + 1
-	if elapsed >= cue.End && next == len(cues) {
-		return Card{}
-	}
 	card := Card{Opacity: 1}
 	card.Lines[1] = cue.Text(language)
 	if next < len(cues) {
@@ -105,8 +102,9 @@ func (track *Track) lyrics(index int, elapsed float64, language string) Card {
 	}
 	if elapsed >= cue.End {
 		card.Opacity = .76
-	} else if next == len(cues) {
-		card.Opacity = min(1, (cue.End-elapsed)/.14)
+	}
+	if next == len(cues) {
+		card.Opacity *= min(1, (track.Duration-elapsed)/.14)
 	}
 	return card
 }

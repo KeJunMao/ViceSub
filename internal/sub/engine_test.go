@@ -29,7 +29,7 @@ func TestTiming(t *testing.T) {
 	if plays.View(now.Add(1100*time.Millisecond), styles)[Radio].Lines[1] != "一" {
 		t.Fatal("delay")
 	}
-	if plays.View(now.Add(3300*time.Millisecond), styles) != (Cards{}) {
+	if plays.View(now.Add(3300*time.Millisecond), styles)[Radio] != (Card{}) || plays.View(now.Add(4*time.Second), styles) != (Cards{}) {
 		t.Fatal("overrun")
 	}
 	state := lock{Play: play, last: now}
@@ -68,13 +68,27 @@ func TestLyricBreaks(t *testing.T) {
 	if view(49).Shift <= 0 || view(50).Shift != 0 {
 		t.Fatal("lyrics should scroll when singing resumes")
 	}
+	last := view(51)
+	if before := plays.View(start.Add(51950*time.Millisecond), styles)[Music]; before != last {
+		t.Fatal("last lyric faded before the outro", before)
+	}
+	outro := view(52)
+	if outro.Lines != last.Lines || outro.Opacity != view(29).Opacity || outro != view(59) || view(60) != (Card{}) {
+		t.Fatal("outro should hold the last lyrics until the track ends", outro)
+	}
+	if fade := plays.View(start.Add(59950*time.Millisecond), styles)[Music]; fade.Lines != last.Lines || fade.Opacity <= 0 || fade.Opacity >= outro.Opacity {
+		t.Fatal("lyrics should fade at the track end", fade)
+	}
 	styles[Music].Offset = 1000
 	styles[Music].Language = "原文"
-	if view(49).Lines != [3]string{"one", "two", "three"} || view(50).Lines[1] != "three" || view(53) != (Card{}) {
-		t.Fatal("offset or track end")
+	if view(49).Lines != [3]string{"one", "two", "three"} || view(50).Lines[1] != "three" {
+		t.Fatal("offset or language")
+	}
+	if view(53).Lines[1] != "three" || view(60) != view(53) || view(61) != (Card{}) {
+		t.Fatal("offset did not apply to the outro")
 	}
 	styles[Music].Enabled = false
-	if view(20) != (Card{}) {
+	if view(20) != (Card{}) || view(55) != (Card{}) {
 		t.Fatal("disabled lyrics")
 	}
 }
