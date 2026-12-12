@@ -67,7 +67,7 @@ func (view view) preferences(cx *core.Scope) core.Node {
 			view.link("选择进程", lucide.ChevronRight(), view.goTo(processes))),
 			view.divider(), row(icon(lucide.Database(), 19, view.muted), flexible(view.title("字幕资源", 15),
 				dynamic(view.resourceStatus, 13, view.muted)), view.link("管理资源", lucide.ChevronRight(), view.goTo(resources)))),
-		row(guide, gap(), text("ViceSub   "+version, 13, view.muted)))
+		row(guide, view.link("闪退与反馈", nil, view.goTo(diagnostics)), gap(), text("ViceSub   "+version, 13, view.muted)))
 }
 
 func (view view) workspace(cx *core.Scope) core.Node {
@@ -119,6 +119,7 @@ func (view view) workspace(cx *core.Scope) core.Node {
 		}),
 		view.dialog(resources, "资源库", 740, view.library),
 		view.dialog(options, "设置", 510, view.preferences),
+		view.dialog(diagnostics, "闪退与反馈", 600, view.feedback),
 		view.dialog(processes, "游戏连接", 680, view.picker))
 }
 
@@ -226,7 +227,9 @@ func (studio *studio) header() core.Node {
 	assets.Style.Background = 0
 	return box(core.Style{Height: core.Pt(72), Direction: core.Row, Padding: core.Symmetric(0, 24), AlignItems: core.AlignCenter, Gap: 10},
 		mark(36), studio.title("ViceSub", 21), box(core.Style{Width: core.Pt(10)}), status, pause, gap(),
-		assets, box(core.Style{Width: core.Pt(1), Height: core.Pt(19), Background: studio.line}),
+		when(studio.unreadCrash, func() core.Node {
+			return studio.link("查看闪退报告", nil, studio.goTo(diagnostics))
+		}), assets, box(core.Style{Width: core.Pt(1), Height: core.Pt(19), Background: studio.line}),
 		studio.tool("设置", lucide.Settings(), studio.goTo(options)))
 }
 

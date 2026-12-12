@@ -23,6 +23,7 @@ const (
 	resources
 	options
 	processes
+	diagnostics
 	welcome
 	language
 	prepare
@@ -64,6 +65,8 @@ type application struct {
 	notice, saveError *core.Signal[string]
 	stopSave          func() bool
 	savePending       bool
+	crash             *core.Signal[crashInfo]
+	seenCrash         *core.Signal[string]
 	progress          *core.Signal[float64]
 	imports           map[string]string
 	release           setup.Release
@@ -109,7 +112,9 @@ func newApplication(cx *core.Scope, detect bool) *application {
 	if detect && !config.Onboarded {
 		start = welcome
 	}
+	seen, _ := cx.Storage().GetItem("seenCrash")
 	app := &application{
+		crash: core.NewSignal(cx, crashInfo{}), seenCrash: core.NewSignal(cx, seen),
 		cx: cx, config: core.NewSignal(cx, config), page: core.NewSignal(cx, start), kind: core.NewSignal(cx, sub.Music),
 		program: core.NewSignal(cx, sub.Radio),
 		scene:   core.NewSignal(cx, 0), custom: core.NewSignal(cx, ""), screenshot: core.NewSignal(cx, core.Size{}), grid: core.NewSignal(cx, false),
@@ -131,6 +136,7 @@ func newApplication(cx *core.Scope, detect bool) *application {
 	})
 	app.overlay()
 	if detect {
+		app.loadCrash()
 		app.scan(detectLocal)
 	}
 	return app
