@@ -71,17 +71,7 @@ func (view view) setupHeader(previous int) core.Node {
 }
 
 func (view view) prepare(cx *core.Scope) core.Node {
-	summary := dynamic(view.spaceSummary, 14, view.muted)
-	summary.Style.TextAlign = core.TextAlignCenter
-	heading := centered(7, view.title("准备字幕资源", 29), summary)
-	packs := view.card(view.packageList())
-	packs.Style.Padding = core.Symmetric(4, 18)
-	return view.setupPage(cx, view.setupHeader(language), heading, packs,
-		choose(view.busy, view.progressView, func() core.Node {
-			return stack(12, view.noticeView(), view.sourceOptions(), view.localOptions(),
-				row(view.action("导入 ZIP", lucide.FileArchive(), view.chooseZIP),
-					view.action("选择数据库目录", lucide.FolderOpen(), view.chooseDirectory), gap(), view.installButton()))
-		}))
+	return view.setupPage(cx, view.setupHeader(language), centered(0, view.title("准备字幕资源", 29)), view.resourcePanel(cx, false))
 }
 
 func (view view) languageStep(cx *core.Scope) core.Node {

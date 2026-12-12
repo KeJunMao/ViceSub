@@ -22,6 +22,12 @@ import (
 
 func TestMain(main *testing.M) { nsgotest.Main(main) }
 
+func resourceScreen(cx *core.Scope, detect bool, latest func(context.Context) (setup.Release, error)) core.Node {
+	app := newApplication(cx, detect)
+	app.latest = latest
+	return app.layout()
+}
+
 func TestLyricsPosition(t *testing.T) {
 	left, span, align := captionPosition(sub.Music, sub.Defaults()[sub.Music], 1920)
 	if align != core.TextAlignRight || left-span < 1920*.65 || left > 1920*.98 {
@@ -253,8 +259,9 @@ func TestInterface(t *testing.T) {
 	app.Find("text:10 秒")
 	capture(app, "dispatch")
 	app.Press("role:button 资源库")
-	app.Press("role:button 自定义镜像")
-	app.Type("id:custom", "https://example.test/db")
+	app.Type("id:source", "https://example.test/db")
+	app.Key("enter")
+	app.Find("text:https://example.test/db")
 	capture(app, "setup")
 	app.Press("role:button 关闭")
 	app.Press("role:button 正在准备")

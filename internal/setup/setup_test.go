@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -136,6 +137,63 @@ func TestDownloadRetry(t *testing.T) {
 	}
 	if files, _ := os.ReadDir(root); len(files) != 1 {
 		t.Fatal("unexpected file")
+	}
+}
+
+func TestMeasureSpeed(t *testing.T) {
+	pack := Release{Version: "2026.12.10"}.Packages()[0]
+	archive := bytes.Repeat([]byte("PK\x03\x04"), sampleSize/4)
+	server := httptest.NewServer(http.HandlerFunc(func(resp http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.Header.Get("Range") != fmt.Sprintf("bytes=0-%d", sampleSize-1) {
+			t.Errorf("unexpected request %s %v", req.Method, req.Header)
+		}
+		switch req.URL.Path {
+		case "/partial/" + pack.Name:
+			resp.WriteHeader(http.StatusPartialContent)
+			resp.Write(archive)
+		case "/full/" + pack.Name:
+			resp.Header().Set("Content-Length", fmt.Sprint(2*sampleSize))
+			resp.Write(archive)
+			resp.(http.Flusher).Flush()
+			<-req.Context().Done()
+		case "/login/" + pack.Name:
+			io.WriteString(resp, "<html>Sign in</html>")
+		case "/empty/" + pack.Name:
+		default:
+			http.Error(resp, "offline", http.StatusServiceUnavailable)
+		}
+	}))
+	defer server.Close()
+	for _, path := range []string{"/partial/", "/full"} {
+		if speed, err := MeasureSpeed(t.Context(), server.URL+path, pack.Name); err != nil || speed <= 0 {
+			t.Fatal(path, speed, err)
+		}
+	}
+	for _, path := range []string{"/empty", "/missing", "/login"} {
+		if speed, err := MeasureSpeed(t.Context(), server.URL+path, pack.Name); err == nil || speed != 0 {
+			t.Fatal(path, speed, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := MeasureSpeed(ctx, server.URL, pack.Name); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func TestSourceAddresses(t *testing.T) {
+	release := Release{Version: "2026.12.10"}
+	name := release.Packages()[0].Name
+	for _, base := range []string{release.Base(false), release.Base(true), "https://example.test/files/"} {
+		req, err := packageRequest(t.Context(), base, name)
+		if err != nil || req.URL.String() != base+name {
+			t.Fatal(base, req, err)
+		}
+	}
+	for _, base := range []string{"", "https://", "ftp://host", "https://user@host", "https://host/db#one", "http://host/?secret"} {
+		if _, err := packageRequest(t.Context(), base, name); err == nil {
+			t.Fatal(base)
+		}
 	}
 }
 

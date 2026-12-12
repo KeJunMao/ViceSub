@@ -3,10 +3,10 @@ package setup
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +19,7 @@ type Report func(message string, fraction float64)
 
 func (plan Plan) Install(ctx context.Context, base string, report Report) error {
 	if err := os.MkdirAll(plan.Root, 0755); err != nil {
-		return err
+		return fmt.Errorf("无法创建资源目录，请更改下载位置 · %w", err)
 	}
 	root, err := windows.UTF16PtrFromString(plan.Root)
 	if err != nil {
@@ -32,27 +32,23 @@ func (plan Plan) Install(ctx context.Context, base string, report Report) error 
 	if free < uint64(plan.Space) {
 		return fmt.Errorf("空间不足，可用 %.2f GiB", float64(free)/(1<<30))
 	}
-	var total, done int64
-	for _, item := range plan.Items {
-		if item.Pending() {
-			total += max(1, item.Bytes)
-		}
-	}
-	for _, item := range plan.Items {
+	for index, item := range plan.Items {
 		if !item.Pending() {
 			continue
 		}
-		weight := max(1, item.Bytes)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		start, end := plan.ProgressRange(index)
 		progress := func(message string, fraction float64) {
 			if item.Zip != "" {
 				fraction = max(0, (fraction-.52)/.48)
 			}
-			report(message, (float64(done)+float64(weight)*fraction)/float64(total))
+			report(message, start+(end-start)*fraction)
 		}
 		if err = installOne(ctx, plan.Root, item, base, progress); err != nil {
 			return fmt.Errorf("%s · %w", item.Title(), err)
 		}
-		done += weight
 	}
 	return nil
 }
@@ -60,7 +56,7 @@ func (plan Plan) Install(ctx context.Context, base string, report Report) error 
 func installOne(ctx context.Context, root string, item Item, base string, report Report) error {
 	temp, err := os.MkdirTemp(root, ".install-")
 	if err != nil {
-		return err
+		return fmt.Errorf("无法写入资源目录，请更改下载位置 · %w", err)
 	}
 	defer os.RemoveAll(temp)
 	if item.Zip == "" {
@@ -171,12 +167,7 @@ func writeFile(ctx context.Context, path string, input io.Reader, limit int64) e
 }
 
 func download(ctx context.Context, base string, item Item, report Report) error {
-	address, err := url.Parse(strings.TrimSpace(base))
-	if err != nil || address.Host == "" || (address.Scheme != "https" && address.Scheme != "http") || address.User != nil || address.RawQuery != "" || address.Fragment != "" {
-		return fmt.Errorf("请输入 HTTP 或 HTTPS 下载目录")
-	}
-	address.Path = strings.TrimRight(address.Path, "/") + "/" + item.Name
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
+	req, err := packageRequest(ctx, base, item.Name)
 	if err != nil {
 		return err
 	}
@@ -197,7 +188,11 @@ func download(ctx context.Context, base string, item Item, report Report) error 
 		item.Bytes = resp.ContentLength
 	}
 	counter := &meter{item: item, report: report}
-	return writeFile(ctx, item.Zip, io.TeeReader(resp.Body, counter), 8<<30)
+	err = writeFile(ctx, item.Zip, io.TeeReader(resp.Body, counter), 8<<30)
+	if errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("没有写入权限，请更改下载位置 · %w", err)
+	}
+	return err
 }
 
 type meter struct {

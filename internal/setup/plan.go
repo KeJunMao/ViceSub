@@ -47,6 +47,24 @@ func (plan Plan) Pending() bool {
 	return false
 }
 
+func (plan Plan) ProgressRange(index int) (float64, float64) {
+	var total, before, weight int64
+	for position, item := range plan.Items {
+		if !item.Pending() {
+			continue
+		}
+		size := max(1, item.Bytes)
+		if position == index {
+			before, weight = total, size
+		}
+		total += size
+	}
+	if total == 0 {
+		return 0, 0
+	}
+	return float64(before) / float64(total), float64(before+weight) / float64(total)
+}
+
 func checkDatabase(dir, id string) error {
 	engine, err := sub.Open(map[string]string{id: dir})
 	if err != nil {

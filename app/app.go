@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo"
@@ -38,6 +39,7 @@ type subtitleSettings struct {
 type preferences struct {
 	subtitleSettings
 	Process, Directory, Custom string
+	DownloadDir                string
 	Source                     int
 	Background                 bool
 	Onboarded, Night           bool
@@ -64,6 +66,8 @@ type application struct {
 	imports           map[string]string
 	release           setup.Release
 	latest            func(context.Context) (setup.Release, error)
+	measure           func(context.Context, string, string) (float64, error)
+	defaultRoot       string
 	pid               uint32
 	changes           chan live.Options
 	stop, cancel      context.CancelFunc
@@ -76,17 +80,28 @@ func Root(cx *core.Scope) core.Node {
 }
 
 func screen(cx *core.Scope, detect bool) core.Node {
-	return resourceScreen(cx, detect, setup.Latest)
+	return newApplication(cx, detect).layout()
 }
 
-func resourceScreen(cx *core.Scope, detect bool, latest func(context.Context) (setup.Release, error)) core.Node {
+func newApplication(cx *core.Scope, detect bool) *application {
 	cx.SetTitle("ViceSub")
 	defaults := preferences{Process: defaultProcess, Background: true, Night: true, subtitleSettings: subtitleSettings{Styles: sub.Defaults()}}
 	config := defaults
 	if raw, exists := cx.Storage().GetItem("studio"); exists {
-		if json.Unmarshal([]byte(raw), &config) != nil || config.Source < 0 || config.Source > 2 {
+		if json.Unmarshal([]byte(raw), &config) != nil {
 			config = defaults
 		}
+		if config.Source < officialSource || config.Source > customSource || config.Source == customSource && !setup.ValidSource(config.Custom) {
+			config.Source = officialSource
+		}
+		if !filepath.IsAbs(config.DownloadDir) {
+			config.DownloadDir = ""
+		}
+	}
+	exe, err := os.Executable()
+	defaultRoot := filepath.Join(filepath.Dir(exe), "GameSub")
+	if err != nil {
+		defaultRoot = filepath.Join(cx.DataDir(), "GameSub")
 	}
 	start := home
 	if detect && !config.Onboarded {
@@ -98,8 +113,8 @@ func resourceScreen(cx *core.Scope, detect bool, latest func(context.Context) (s
 		scene:   core.NewSignal(cx, 0), custom: core.NewSignal(cx, ""), screenshot: core.NewSignal(cx, core.Size{}), grid: core.NewSignal(cx, false),
 		history: core.NewHistory(cx, config.subtitleSettings, core.HistoryOptions{Merge: 350 * time.Millisecond}),
 		paused:  core.NewSignal(cx, false), task: core.NewSignal(cx, idle), status: core.NewSignal(cx, live.Status{Message: "正在检查资源"}),
-		plan: core.NewSignal(cx, &setup.Plan{}), notice: core.NewSignal(cx, ""), progress: core.NewSignal(cx, 0.0),
-		saveError: core.NewSignal(cx, ""), imports: make(map[string]string), latest: latest,
+		plan: core.NewSignal(cx, &setup.Plan{Root: config.destination(defaultRoot)}), notice: core.NewSignal(cx, ""), progress: core.NewSignal(cx, 0.0),
+		saveError: core.NewSignal(cx, ""), imports: make(map[string]string), latest: setup.Latest, measure: setup.MeasureSpeed, defaultRoot: defaultRoot,
 	}
 	cx.Cleanup(func() {
 		if app.cancel != nil {
@@ -113,7 +128,7 @@ func resourceScreen(cx *core.Scope, detect bool, latest func(context.Context) (s
 	if detect {
 		app.scan(detectLocal)
 	}
-	return app.layout()
+	return app
 }
 
 func (app *application) options() live.Options {
@@ -189,14 +204,10 @@ func (app *application) scan(task resourceTask) {
 	app.notice.Set("正在检测本地数据库…")
 	config := app.config.GetUntracked()
 	release := app.release
-	base := release.Base(config.Source == 1)
-	if config.Source == 2 {
-		base = config.Custom
-	}
-	root := filepath.Join(app.cx.DataDir(), "GameSub")
-	exe, _ := os.Executable()
+	base := config.sourceURL(release)
+	root := config.destination(app.defaultRoot)
 	working, _ := os.Getwd()
-	dirs := []string{config.Directory, filepath.Dir(exe), working}
+	dirs := []string{config.Directory, filepath.Dir(app.defaultRoot), working, filepath.Join(app.cx.DataDir(), "GameSub")}
 	if _, err := os.Stat(filepath.Join(working, "nsgo.yaml")); err == nil {
 		dirs = append(dirs, filepath.Dir(working))
 	}
@@ -347,6 +358,44 @@ func (app *application) chooseDirectory() {
 		app.edit(func(config *preferences) { config.Directory = dirs[0].Path })
 		app.release = setup.Release{}
 		app.scan(detectLocal)
+	})
+}
+
+func (config preferences) destination(defaultRoot string) string {
+	if config.DownloadDir != "" {
+		return config.DownloadDir
+	}
+	return defaultRoot
+}
+
+func (app *application) setDestination(dir string) {
+	if dir != "" {
+		dir = filepath.Clean(dir)
+		if !strings.EqualFold(filepath.Base(dir), "GameSub") {
+			dir = filepath.Join(dir, "GameSub")
+		}
+		if strings.EqualFold(dir, app.defaultRoot) {
+			dir = ""
+		}
+	}
+	if app.task.GetUntracked() != idle || app.config.GetUntracked().DownloadDir == dir {
+		return
+	}
+	app.edit(func(config *preferences) { config.DownloadDir = dir })
+	app.scan(detectLocal)
+}
+
+func (app *application) chooseDestination() {
+	options := core.PickDirectoriesOptions{Title: "选择下载位置，资源将安装到 GameSub 文件夹", Button: "选择位置",
+		Start: filepath.Dir(app.plan.GetUntracked().Root)}
+	app.cx.PickDirectories(options, func(dirs []core.Directory, err error) {
+		if err != nil {
+			app.notice.Set("无法选择下载位置 · " + err.Error())
+			return
+		}
+		if len(dirs) > 0 && filepath.IsAbs(dirs[0].Path) {
+			app.setDestination(dirs[0].Path)
+		}
 	})
 }
 

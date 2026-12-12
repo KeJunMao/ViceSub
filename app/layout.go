@@ -30,6 +30,11 @@ func (view view) dialog(id int, title string, height core.Points, render func(*c
 	return core.Show{When: func() bool { return view.page.Get() == id }, Then: func(cx *core.Scope) core.Node {
 		header := row(view.title(title, 22), gap(), view.tool("关闭", lucide.X(), view.goTo(home)))
 		content := render(cx)
+		if id == resources {
+			header = view.libraryHeader(title)
+		} else {
+			content = core.Scroll{Style: core.Style{FlexShrink: core.Shrink(1)}, Children: []core.Node{content}}
+		}
 		return base.Dialog{DefaultOpen: true, Label: title, Animation: core.ModalFade, OnOpenChange: func(open bool, _ base.Reason) {
 			if !open {
 				view.page.Set(home)
@@ -39,7 +44,7 @@ func (view view) dialog(id int, title string, height core.Points, render func(*c
 				return core.Style{Width: core.Pt(686), MaxHeight: core.Pt(min(height, cx.Env().Window().Height-40)),
 					CornerRadius: 22, Padding: core.All(22), Gap: 16, Background: view.pageBG, Overflow: core.Hidden}
 			},
-			Children: []core.Node{header, core.Scroll{Style: core.Style{FlexShrink: core.Shrink(1)}, Children: []core.Node{content}}}}
+			Children: []core.Node{header, content}}
 	}}
 }
 
