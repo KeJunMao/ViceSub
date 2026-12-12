@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -123,7 +124,9 @@ func TestIndexedEvidence(t *testing.T) {
 	start := time.Unix(10, 0)
 	probe := func(query []mark, frames int) hit {
 		var results [Count]evidence
-		engine.match(lib, query, start, start.Add(frameDuration(frames)), &results)
+		engine.groups = engine.groups[:0]
+		engine.audio.marks = query
+		engine.match(lib, start, start.Add(frameDuration(frames)), &results)
 		return results[Radio].discovery()
 	}
 	if match := probe(marks, 46); match.votes != count || match.id != 51 {
@@ -139,6 +142,69 @@ func TestIndexedEvidence(t *testing.T) {
 	if probe(repeated, 28).id != 0 {
 		t.Fatal("repeated hashes inflated a weak candidate")
 	}
+	engine.buckets = make([]byte, 1)
+	if probe(repeated, 28).id != 0 || probe(append(repeated, marks...), 46).votes != count {
+		t.Fatal("bucket collisions changed the exact vote count")
+	}
+	engine.audio.limit = primaryPairs
+	engine.audio.extra = marks
+	if match := probe([]mark{marks[0], marks[4], marks[9], marks[12]}, 46); match.id != 51 || match.votes != count {
+		t.Fatal("additional pairs failed to confirm a weak alignment", match)
+	}
+	if probe(marks[:5], 46).id != 0 {
+		t.Fatal("stale evidence triggered an extended search")
+	}
+}
+
+func TestDispatchOverlappingSpeech(t *testing.T) {
+	now := time.Unix(100, 0)
+	dispatch := hit{id: 2, votes: 17, origin: now.Add(-time.Second), last: now, prior: now.Add(-time.Millisecond * 80)}
+	for index := range dispatch.votes {
+		dispatch.pairs = append(dispatch.pairs, vote{mark: mark{hash: uint32(index), frame: index, end: index + 4}})
+	}
+	speech := hit{id: 9, votes: 8, origin: dispatch.origin, pairs: dispatch.pairs[:8]}
+	result := evidence{best: dispatch, requireConfirmation: dispatch.overlapsSpeech(speech)}
+	var state lock
+	if !result.requireConfirmation {
+		t.Fatal("shared fingerprints did not require confirmation")
+	}
+	if err := state.advance(&library{kind: Police}, result, now, 0); err != nil || state.Track != nil || state.pending.id != dispatch.id {
+		t.Fatal("ambiguous dispatch bypassed confirmation")
+	}
+	speech.origin = speech.origin.Add(time.Second)
+	if dispatch.overlapsSpeech(speech) {
+		t.Fatal("different origins are independent")
+	}
+	speech.origin = dispatch.origin
+	speech.pairs = []vote{{mark: mark{hash: 42, frame: 7, end: 13}}}
+	if dispatch.overlapsSpeech(speech) {
+		t.Fatal("unrelated simultaneous speech delayed a dispatch")
+	}
+}
+
+func TestSpectrumCache(t *testing.T) {
+	var cache spectrumCache
+	stream := mixedAudio(Buffer*2, .02, 9)
+	check := func(pcm []float64, skip int) {
+		t.Helper()
+		grid := cache.update(pcm, true)
+		if grid.skip != skip || len(grid.frames) != max(0, (len(pcm)-skip)/hop-1) {
+			t.Fatalf("got skip %d and %d frames for %d samples, want skip %d", grid.skip, len(grid.frames), len(pcm), skip)
+		}
+		for index := range grid.frames {
+			if grid.frames[index].power != spectrum(pcm[skip+index*hop:]) {
+				t.Fatalf("stale spectrum at frame %d", index)
+			}
+		}
+	}
+	for index, end := range []int{window, 19*hop + 7, 40 * hop, Buffer, Buffer + 992, Buffer + 1488, Buffer + 3527} {
+		start := max(0, end-Buffer)
+		check(stream[start:end], (index%2*hop/2-start)&(hop-1))
+	}
+	stream[4000] += 1
+	check(stream[3527:Buffer+3527], hop/2)
+	cache.reset()
+	check(stream[3527:Buffer+3527], 0)
 }
 
 func TestFingerprintFormat(t *testing.T) {
@@ -148,7 +214,11 @@ func TestFingerprintFormat(t *testing.T) {
 			pcm[peak.frame*hop+index] = weight * .1 * math.Cos(float64(peak.bin*index)*2*math.Pi/window)
 		}
 	}
-	for _, mark := range landmarks(pcm) {
+	var cache spectrumCache
+	var analysis analyzer
+	grid := cache.update(pcm, false)
+	analysis.landmarks(grid.frames, .983, 3)
+	for _, mark := range analysis.marks {
 		if mark.frame == 3 && mark.hash == 80<<12|53<<6|5 {
 			return
 		}
@@ -175,10 +245,19 @@ func synth(lib *library, id, start int) []float64 {
 	for index := range pcm {
 		pcm[index] = .002 * noise.NormFloat64()
 	}
+	ordered := make([]point, 0, len(points))
 	for peak := range points {
-		if peak.frame < 0 || peak.frame*hop+window > len(pcm) {
-			continue
+		if peak.frame >= 0 && peak.frame*hop+window <= len(pcm) {
+			ordered = append(ordered, peak)
 		}
+	}
+	slices.SortFunc(ordered, func(first, second point) int {
+		if first.frame != second.frame {
+			return first.frame - second.frame
+		}
+		return first.bin - second.bin
+	})
+	for _, peak := range ordered {
 		for index, weight := range hann {
 			pcm[peak.frame*hop+index] += weight * .08 * math.Cos(float64(peak.bin*index)*2*math.Pi/window)
 		}
@@ -186,7 +265,7 @@ func synth(lib *library, id, start int) []float64 {
 	return pcm
 }
 
-func originalEngine(t *testing.T) *Engine {
+func originalEngine(t testing.TB) *Engine {
 	t.Helper()
 	root := os.Getenv("VICESUB_TEST_DB")
 	if root == "" {

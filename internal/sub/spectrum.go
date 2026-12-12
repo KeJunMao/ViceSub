@@ -103,63 +103,152 @@ func (mask *envelope) raise(center int, level float64) {
 	}
 }
 
-func peaks(pcm []float64, decay float64) []point {
-	if len(pcm) < window {
-		return nil
+type spectrumFrame struct {
+	power   [window / 2]float64
+	loudest float64
+}
+
+type spectrumGrid struct {
+	frames []spectrumFrame
+	skip   int
+}
+
+type spectrumCache struct {
+	samples []float64
+	grids   [2]spectrumGrid
+	phase   int
+}
+
+func (cache *spectrumCache) reset() {
+	clear(cache.samples)
+	cache.samples = cache.samples[:0]
+	cache.phase = 0
+	for index := range cache.grids {
+		cache.grids[index].frames = cache.grids[index].frames[:0]
 	}
-	frames := make([][window / 2]float64, (len(pcm)-window)/hop+1)
+}
+
+func overlap(previous, pcm []float64) int {
+	length := min(len(previous), len(pcm))
+	if length < window {
+		return 0
+	}
+	anchor := 0
+	for anchor < length-1 && pcm[anchor] == 0 {
+		anchor++
+	}
+	shift := slices.Index(previous[anchor:], pcm[anchor])
+	if shift < 0 {
+		return 0
+	}
+	shared := len(previous) - shift
+	if shared > length || !slices.Equal(previous[shift:], pcm[:shared]) {
+		return 0
+	}
+	return shared
+}
+
+func (cache *spectrumCache) update(pcm []float64, alternate bool) spectrumGrid {
+	shared := overlap(cache.samples, pcm)
+	shift := len(cache.samples) - shared
+	for index := range cache.grids {
+		grid := &cache.grids[index]
+		if shared < window {
+			grid.skip = min(index*hop/len(cache.grids), len(pcm))
+			grid.frames = grid.frames[:0]
+			continue
+		}
+		skip := (grid.skip - shift) & (hop - 1)
+		drop := min(len(grid.frames), (shift+skip-grid.skip)/hop)
+		grid.frames = grid.frames[:copy(grid.frames, grid.frames[drop:])]
+		grid.skip = skip
+	}
+	cache.samples = append(cache.samples[:0], pcm...)
+	grid := &cache.grids[cache.phase]
+	if alternate {
+		cache.phase = (cache.phase + 1) % len(cache.grids)
+	}
+	pcm = pcm[grid.skip:]
+	count := max(0, len(pcm)/hop-1)
+	reused := len(grid.frames)
+	grid.frames = slices.Grow(grid.frames, count-reused)[:count]
+	for frame := reused; frame < count; frame++ {
+		entry := &grid.frames[frame]
+		entry.power = spectrum(pcm[frame*hop:])
+		entry.loudest = slices.Max(entry.power[:])
+	}
+	return *grid
+}
+
+type peakFrame struct {
+	bins   [5]int
+	levels [5]float64
+	count  int
+}
+
+type analyzer struct {
+	candidates []peakFrame
+	points     []point
+	marks      []mark
+	extra      []mark
+	limit      int
+}
+
+func (analysis *analyzer) peaks(frames []spectrumFrame, decay float64) []point {
+	if len(frames) == 0 {
+		return analysis.points[:0]
+	}
 	loudest := math.Inf(-1)
 	for frame := range frames {
-		frames[frame] = spectrum(pcm[frame*hop:])
-		loudest = max(loudest, slices.Max(frames[frame][:]))
+		loudest = max(loudest, frames[frame].loudest)
 	}
 	floor := loudest - 12*math.Ln10
 	var average float64
 	for frame := range frames {
-		for bin, level := range frames[frame] {
-			frames[frame][bin] = max(level, floor)
-			average += frames[frame][bin]
+		for _, level := range &frames[frame].power {
+			average += max(level, floor)
 		}
 	}
-	average /= float64(len(frames) * len(frames[0]))
+	average /= float64(len(frames) * len(frames[0].power))
 	var baseline, mask envelope
 	for bin := range baseline {
 		baseline[bin] = average
 	}
-	candidates := make([][]int, len(frames))
+	analysis.candidates = slices.Grow(analysis.candidates[:0], len(frames))[:len(frames)]
 	for frame := range frames {
-		levels := &frames[frame]
-		for bin, level := range levels {
-			levels[bin] = level - baseline[bin]
+		var levels envelope
+		for bin, level := range &frames[frame].power {
+			levels[bin] = max(level, floor) - baseline[bin]
 			baseline[bin] += .02 * levels[bin]
 		}
-		var strongest [5]int
-		count := 0
-		for bin, level := range levels {
-			if level <= mask[bin] || bin > 0 && level <= levels[bin-1] || bin+1 < len(levels) && level < levels[bin+1] {
+		strongest := &analysis.candidates[frame]
+		strongest.count = 0
+		for bin, level := range &levels {
+			if level < math.Ln10 || level <= mask[bin] || bin > 0 && level <= levels[bin-1] || bin+1 < len(levels) && level < levels[bin+1] {
 				continue
 			}
-			for rank := range strongest {
-				if rank == count || level > levels[strongest[rank]] {
-					copy(strongest[rank+1:], strongest[rank:])
-					strongest[rank] = bin
-					count = min(len(strongest), count+1)
+			for rank := range strongest.bins {
+				if rank == strongest.count || level > levels[strongest.bins[rank]] {
+					copy(strongest.bins[rank+1:], strongest.bins[rank:])
+					strongest.bins[rank] = bin
+					strongest.count = min(len(strongest.bins), strongest.count+1)
 					break
 				}
 			}
 		}
-		candidates[frame] = strongest[:count]
-		for _, bin := range candidates[frame] {
+		for rank, bin := range strongest.bins[:strongest.count] {
+			strongest.levels[rank] = levels[bin]
 			mask.raise(bin, levels[bin])
 		}
 		mask.decay(decay)
 	}
 	mask = envelope{}
-	points := make([]point, 0, len(frames))
+	points := analysis.points[:0]
 	for frame := len(frames) - 1; frame >= 0; frame-- {
 		start := len(points)
-		for _, bin := range candidates[frame] {
-			level := frames[frame][bin]
+		strongest := &analysis.candidates[frame]
+		for rank, bin := range strongest.bins[:strongest.count] {
+			level := strongest.levels[rank]
 			if level >= mask[bin] {
 				mask.raise(bin, level)
 				points = append(points, point{frame, bin})
@@ -172,12 +261,21 @@ func peaks(pcm []float64, decay float64) []point {
 	return points
 }
 
-func landmarks(pcm []float64) []mark {
-	return pairPeaks(peaks(pcm, .983), 3)
+func (analysis *analyzer) landmarks(frames []spectrumFrame, decay float64, limit int) {
+	analysis.limit = limit
+	analysis.extra = analysis.extra[:0]
+	analysis.points = analysis.peaks(frames, decay)
+	analysis.marks = pairPeaks(analysis.marks[:0], analysis.points, 0, limit)
 }
 
-func pairPeaks(points []point, limit int) []mark {
-	marks := make([]mark, 0, limit*len(points))
+func (analysis *analyzer) additionalPairs() []mark {
+	if len(analysis.extra) == 0 {
+		analysis.extra = pairPeaks(analysis.extra, analysis.points, analysis.limit, 10)
+	}
+	return analysis.extra
+}
+
+func pairPeaks(marks []mark, points []point, skip, limit int) []mark {
 	for index, anchor := range points {
 		paired := 0
 		for _, target := range points[index+1:] {
@@ -189,9 +287,11 @@ func pairPeaks(points []point, limit int) []mark {
 			if delay < 2 || diff < -30 || diff > 30 {
 				continue
 			}
-			hash := anchor.bin<<12 | (diff&63)<<6 | delay
-			marks = append(marks, mark{uint32(hash), anchor.frame, target.frame})
 			paired++
+			if paired > skip {
+				hash := anchor.bin<<12 | (diff&63)<<6 | delay
+				marks = append(marks, mark{uint32(hash), anchor.frame, target.frame})
+			}
 		}
 	}
 	return marks

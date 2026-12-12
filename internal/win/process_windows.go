@@ -38,18 +38,32 @@ func Processes() ([]Process, error) {
 }
 
 func Find(all []Process, target Process) Process {
-	var fallback Process
+	return find(all, target, func(pid uint32) Area { return Locate(pid, true) })
+}
+
+func find(all []Process, target Process, window func(uint32) Area) Process {
+	var matches []Process
 	for _, proc := range all {
 		if strings.EqualFold(proc.Name, target.Name) {
 			if proc.ID == target.ID {
 				return proc
 			}
-			if fallback.ID == 0 {
-				fallback = proc
-			}
+			matches = append(matches, proc)
 		}
 	}
-	return fallback
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	var best Process
+	var largest int64
+	for _, proc := range matches {
+		area := window(proc.ID)
+		size := int64(area.Width) * int64(area.Height)
+		if best.ID == 0 || size > largest || size == largest && proc.ID < best.ID {
+			best, largest = proc, size
+		}
+	}
+	return best
 }
 
 var user32 = windows.NewLazySystemDLL("user32.dll")

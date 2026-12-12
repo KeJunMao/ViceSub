@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"math"
 	"os"
 	"testing"
@@ -13,6 +14,40 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestActivationCancellation(t *testing.T) {
+	released := 0
+	client := &object{table: &[15]uintptr{2: windows.NewCallback(func(*object) uintptr {
+		released++
+		return 0
+	})}}
+	handler := newCompletion()
+	handler.refs.Add(1)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if result, err := handler.wait(ctx); result != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal(result, err)
+	}
+	release(handler)
+	if _, ok := pendingActivations.Load(handler); !ok {
+		t.Fatal("released handler before Windows finished activation")
+	}
+	handler.client = client
+	close(handler.done)
+	release(handler)
+	if _, ok := pendingActivations.Load(handler); ok || released != 1 {
+		t.Fatal("late completion leaked the client or handler")
+	}
+
+	handler = newCompletion()
+	handler.client = client
+	close(handler.done)
+	result, err := handler.wait(t.Context())
+	release(handler)
+	if result != client || err != nil || released != 1 {
+		t.Fatal("activation did not transfer ownership to capture")
+	}
+}
+
 func TestProcessSelection(t *testing.T) {
 	list := []Process{{55, "vodka.exe"}, {76, "vodka.exe"}}
 	target := Process{76, "VODKA.exe"}
@@ -21,6 +56,28 @@ func TestProcessSelection(t *testing.T) {
 	}
 	if procs, err := Processes(); err != nil || len(procs) == 0 {
 		t.Fatal(err)
+	}
+}
+
+func TestSameNameWindows(t *testing.T) {
+	list := []Process{{76, "vodka.exe"}, {55, "VODKA.exe"}, {39, "other.exe"}}
+	areas := map[uint32]Area{39: {Width: 3840, Height: 2160}}
+	window := func(pid uint32) Area { return areas[pid] }
+	target := Process{Name: "vodka.exe"}
+	if find(list, target, window).ID != 55 {
+		t.Fatal("unstable fallback while both windows are hidden")
+	}
+	areas[76] = Area{Width: 1920, Height: 1080}
+	if find(list, target, window).ID != 76 {
+		t.Fatal("preferred a windowless process")
+	}
+	areas[55] = Area{Width: 480, Height: 270}
+	if find(list, target, window).ID != 76 {
+		t.Fatal("preferred a smaller window")
+	}
+	target.ID = 55
+	if find(list, target, window).ID != 55 {
+		t.Fatal("ignored explicit PID")
 	}
 }
 

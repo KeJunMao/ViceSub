@@ -9,6 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
+	"vicesub/internal/live"
 	"vicesub/internal/sub"
 )
 
@@ -163,6 +164,18 @@ func (studio *studio) statusLabel() string {
 	case studio.paused.Get():
 		return "已暂停识别"
 	case status.PID > 0:
+		if status.Audio == live.Connecting {
+			return "正在连接音频"
+		}
+		if status.Area.Width == 0 {
+			if !studio.config.Get().Background {
+				return "切回游戏显示"
+			}
+			return "等待游戏窗口"
+		}
+		if status.Audio == live.Silent {
+			return "等待游戏声音"
+		}
 		return "已连接游戏"
 	case strings.HasPrefix(status.Message, "等待 "):
 		return "等待游戏启动"
@@ -185,7 +198,7 @@ func (studio *studio) header() core.Node {
 			color = studio.fill
 		} else if studio.paused.Get() {
 			color = studio.muted
-		} else if studio.status.Get().PID != 0 {
+		} else if status := studio.status.Get(); status.Audio == live.Receiving && status.Area.Width > 0 {
 			color = core.RGB(0x4ed4a4)
 		}
 		return core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4, Background: color, Shadows: []core.BoxShadow{core.Ring(3, color.Faded(.13))}}
@@ -216,7 +229,11 @@ func (studio *studio) statusMessage() string {
 	if !studio.plan.Get().Ready() {
 		return studio.resourceStatus()
 	}
-	return studio.status.Get().Message
+	status := studio.status.Get()
+	if status.PID != 0 {
+		return studio.config.Get().Process + " · " + status.Message
+	}
+	return status.Message
 }
 
 func (studio *studio) toolbar() core.Node {

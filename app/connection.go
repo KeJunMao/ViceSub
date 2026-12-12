@@ -74,7 +74,13 @@ func (view view) picker(cx *core.Scope) core.Node {
 	current := view.card(row(icon(lucide.Gamepad2(), 26, view.accent),
 		flexible(view.title("自动连接", 15), dynamic(func() string { return view.config.Get().Process }, 14, view.muted)),
 		view.link("使用默认进程", lucide.RotateCcw(), func() { view.selectProcess(defaultProcess, 0) })),
-		view.divider(), text("游戏还没启动？保存进程名，启动后会自动连接。", 14, view.muted),
+		view.divider(), dynamic(func() string {
+			status := view.status.Get()
+			if status.PID != 0 || strings.Contains(status.Message, "重试") {
+				return status.Message
+			}
+			return "选择已运行的游戏，或保存进程名，等待游戏启动。"
+		}, 14, view.muted),
 		row(field, view.primary("使用此进程", apply)),
 		when(func() bool { return warning.Get() != "" }, func() core.Node { return dynamic(warning.Get, 13, view.warning) }))
 	list := core.List{

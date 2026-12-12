@@ -9,6 +9,8 @@ GameSub/
 *.out
 
 /.agents/
+/.local/promo-kit/
+/docs/promo/
 /skills-lock.json
 .idea/
 .vscode/

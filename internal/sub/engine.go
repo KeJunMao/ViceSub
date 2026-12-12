@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/bits"
+	"slices"
 	"time"
 )
 
@@ -15,6 +16,7 @@ type hit struct {
 
 type evidence struct {
 	best, runner, continuation hit
+	requireConfirmation        bool
 }
 
 type lock struct {
@@ -27,11 +29,22 @@ type Engine struct {
 	libs    []*library
 	locks   [Count]lock
 	buckets []byte
+	seeds   [1 << 14]int
+	groups  []alignment
+	main    spectrumCache
+	probe   spectrumCache
+	audio   analyzer
 	silent  time.Time
 	burst   time.Time
 }
 
-const alignmentTolerance = 180 * time.Millisecond
+const (
+	alignmentTolerance = 180 * time.Millisecond
+	recentLimit        = 350 * time.Millisecond
+	priorLimit         = 600 * time.Millisecond
+	seedVotes          = 4
+	primaryPairs       = 3
+)
 
 func (engine *Engine) AnalysisInterval(styles Styles) time.Duration {
 	if styles[Police].Enabled {
@@ -67,6 +80,8 @@ func (engine *Engine) Close() {
 
 func (engine *Engine) Reset() {
 	engine.locks = [Count]lock{}
+	engine.main.reset()
+	engine.probe.reset()
 	engine.silent = time.Time{}
 	engine.burst = time.Time{}
 }
@@ -98,21 +113,31 @@ func (result evidence) discovery() hit {
 	return result.best
 }
 
+func (candidate hit) sharedPairs(other hit) int {
+	used := make(map[mark]bool, len(other.pairs))
+	for _, pair := range other.pairs {
+		used[pair.mark] = true
+	}
+	shared := 0
+	for _, pair := range candidate.pairs {
+		if used[pair.mark] {
+			shared++
+		}
+	}
+	return shared
+}
+
 func (candidate hit) independentOf(stronger hit) bool {
 	if stronger.votes < 9 || candidate.votes > stronger.votes || len(candidate.pairs) == 0 {
 		return true
 	}
-	used := make(map[mark]bool, len(stronger.pairs))
-	for _, pair := range stronger.pairs {
-		used[pair.mark] = true
-	}
-	unique := 0
-	for _, pair := range candidate.pairs {
-		if !used[pair.mark] {
-			unique++
-		}
-	}
+	unique := len(candidate.pairs) - candidate.sharedPairs(stronger)
 	return unique >= 5 || unique*2 > len(candidate.pairs)
+}
+
+func (candidate hit) overlapsSpeech(speech hit) bool {
+	return candidate.votes >= 9 && speech.votes >= 5 && candidate.origin.Sub(speech.origin).Abs() <= alignmentTolerance &&
+		candidate.sharedPairs(speech) >= 3
 }
 
 func (result *evidence) excludeShared(stronger hit) {
@@ -159,7 +184,7 @@ func score(kind Kind, id int, votes []vote, start, now time.Time) hit {
 		prior:  start.Add(frameDuration(prior + 1)),
 		last:   start.Add(frameDuration(last + 1)),
 	}
-	if now.Sub(candidate.prior) > 600*time.Millisecond || now.Sub(candidate.last) > 350*time.Millisecond {
+	if now.Sub(candidate.prior) > priorLimit || now.Sub(candidate.last) > recentLimit {
 		return hit{}
 	}
 	span := 12
@@ -172,62 +197,140 @@ func score(kind Kind, id int, votes []vote, start, now time.Time) hit {
 	return candidate
 }
 
-func (engine *Engine) match(lib *library, marks []mark, start, now time.Time, results *[Count]evidence) {
+type alignment struct {
+	id, center, next int
+	pairs            []vote
+}
+
+func (lib *library) postings(hash uint32) []byte {
+	first, limit := lib.offsets[hash], lib.offsets[hash+1]
+	if int(limit-first) > lib.cap {
+		return nil
+	}
+	return lib.packed[128+int(first)*4 : 128+int(limit)*4]
+}
+
+func (engine *Engine) seed(id, center int) {
+	slot := &engine.seeds[id&(len(engine.seeds)-1)]
+	for pos := *slot; pos != 0; pos = engine.groups[pos-1].next {
+		group := &engine.groups[pos-1]
+		if group.id == id && group.center == center {
+			return
+		}
+	}
+	index := len(engine.groups)
+	engine.groups = slices.Grow(engine.groups, 1)[:index+1]
+	group := &engine.groups[index]
+	group.id, group.center, group.next = id, center, *slot
+	group.pairs = group.pairs[:0]
+	*slot = index + 1
+}
+
+func (group *alignment) add(query mark, offset int) {
+	for _, pair := range group.pairs {
+		if pair.hash == query.hash {
+			return
+		}
+	}
+	group.pairs = append(group.pairs, vote{query, offset})
+}
+
+func (engine *Engine) findAlignments(lib *library, marks []mark, age time.Duration) {
 	buckets := engine.buckets
 	clear(buckets)
 	wrap := len(buckets) - 1
 	mask := uint32(1<<lib.bits - 1)
-	candidates := make(map[uint64][]vote)
-	for pass := 0; pass < 2; pass++ {
-		for _, query := range marks {
-			first, limit := lib.offsets[query.hash], lib.offsets[query.hash+1]
-			if int(limit-first) > lib.cap {
-				continue
+	for _, query := range marks {
+		increment := byte(1)
+		if age-frameDuration(query.end+1) <= priorLimit {
+			increment += 16
+		}
+		for data := lib.postings(query.hash); len(data) > 0; data = data[4:] {
+			value := binary.LittleEndian.Uint32(data)
+			offset := int(value&mask) - query.frame
+			bucket := (int(value>>lib.bits)*2654435761 + offset) & wrap
+			count := buckets[bucket]
+			if count&15 == 15 {
+				buckets[bucket] = 255
+			} else {
+				buckets[bucket] = count + increment
 			}
-			data := lib.packed[128+int(first)*4 : 128+int(limit)*4]
-			for len(data) > 0 {
-				value := binary.LittleEndian.Uint32(data)
-				data = data[4:]
-				offset := int(value&mask) - query.frame
-				id := value >> lib.bits
-				bucket := (int(id)*2654435761 + offset) & wrap
-				if pass == 0 {
-					if buckets[bucket] < 255 {
-						buckets[bucket]++
-					}
-					continue
-				}
-				for delta := -1; delta <= 1; delta++ {
-					center := bucket + delta
-					if int(buckets[(center-1)&wrap])+int(buckets[center&wrap])+int(buckets[(center+1)&wrap]) < 5 {
-						continue
-					}
-					key := uint64(id)<<32 | uint64(uint32(offset+delta))
-					group := candidates[key]
-					duplicate := false
-					for _, existing := range group {
-						if existing.hash == query.hash {
-							duplicate = true
-							break
-						}
-					}
-					if !duplicate {
-						candidates[key] = append(group, vote{query, offset})
-					}
+		}
+	}
+	clear(engine.seeds[:])
+	for _, query := range marks {
+		if age-frameDuration(query.end+1) > recentLimit {
+			continue
+		}
+		for data := lib.postings(query.hash); len(data) > 0; data = data[4:] {
+			value := binary.LittleEndian.Uint32(data)
+			offset := int(value&mask) - query.frame
+			id := int(value >> lib.bits)
+			bucket := id*2654435761 + offset
+			for delta := -1; delta <= 1; delta++ {
+				center := bucket + delta
+				left, middle, right := buckets[(center-1)&wrap], buckets[center&wrap], buckets[(center+1)&wrap]
+				total := left&15 + middle&15 + right&15
+				recent := left>>4 + middle>>4 + right>>4
+				if total >= seedVotes && recent >= 2 {
+					engine.seed(id, offset+delta)
 				}
 			}
 		}
 	}
-	for key, group := range candidates {
-		if len(group) < 5 {
+}
+
+func (engine *Engine) match(lib *library, start, now time.Time, results *[Count]evidence) {
+	marks := engine.audio.marks
+	if len(marks) < seedVotes {
+		return
+	}
+	firstGroup := len(engine.groups)
+	engine.findAlignments(lib, marks, now.Sub(start))
+	if len(engine.groups) == firstGroup {
+		return
+	}
+	engine.collect(lib, marks)
+	groups := engine.groups[firstGroup:]
+	if engine.audio.limit == primaryPairs {
+		strongest := 0
+		for _, group := range groups {
+			if len(group.pairs) >= seedVotes {
+				candidate := score(lib.kind, group.id, group.pairs, start, now)
+				strongest = max(strongest, candidate.votes)
+			}
+		}
+		if strongest >= seedVotes && strongest < 16 {
+			engine.collect(lib, engine.audio.additionalPairs())
+		}
+	}
+	for _, group := range groups {
+		if len(group.pairs) < 5 {
 			continue
 		}
-		id := int(key >> 32)
 		kind := lib.kind
-		if lib.podcasts[id] {
+		if lib.podcasts[group.id] {
 			kind = Podcast
 		}
-		results[kind].consider(score(kind, id, group, start, now), engine.locks[kind].Play)
+		results[kind].consider(score(kind, group.id, group.pairs, start, now), engine.locks[kind].Play)
+	}
+}
+
+func (engine *Engine) collect(lib *library, marks []mark) {
+	mask := uint32(1<<lib.bits - 1)
+	for _, query := range marks {
+		for data := lib.postings(query.hash); len(data) > 0; data = data[4:] {
+			value := binary.LittleEndian.Uint32(data)
+			id := int(value >> lib.bits)
+			for pos := engine.seeds[id&(len(engine.seeds)-1)]; pos != 0; {
+				group := &engine.groups[pos-1]
+				offset := int(value&mask) - query.frame
+				if group.id == id && offset >= group.center-1 && offset <= group.center+1 {
+					group.add(query, offset)
+				}
+				pos = group.next
+			}
+		}
 	}
 }
 
@@ -263,12 +366,13 @@ func (engine *Engine) probeDispatch(pcm []float64, now time.Time, full *evidence
 		return
 	}
 	offset = offset/hop*hop + hop/2
-	marks := pairPeaks(peaks(pcm[offset:], .95), 6)
-	start := now.Add(-time.Duration(len(pcm)-offset) * time.Second / Rate)
+	grid := engine.probe.update(pcm[offset:], false)
+	engine.audio.landmarks(grid.frames, .95, 6)
+	start := now.Add(-time.Duration(len(pcm)-offset-grid.skip) * time.Second / Rate)
 	var short [Count]evidence
 	for _, lib := range engine.libs {
 		if lib.kind == Police || lib.kind == NPC {
-			engine.match(lib, marks, start, now, &short)
+			engine.match(lib, start, now, &short)
 		}
 	}
 	short[Police].excludeShared(short[NPC].discovery())
@@ -278,6 +382,9 @@ func (engine *Engine) probeDispatch(pcm []float64, now time.Time, full *evidence
 	}
 	if full.best.id != candidate.id && full.best.votes >= 9 {
 		return
+	}
+	if candidate.votes > full.best.votes {
+		full.requireConfirmation = candidate.overlapsSpeech(short[NPC].best)
 	}
 	full.consider(candidate, engine.locks[Police].Play)
 	full.consider(short[Police].runner, engine.locks[Police].Play)
@@ -300,18 +407,21 @@ func (engine *Engine) Step(pcm []float64, now time.Time, styles Styles) (Plays, 
 		available := int(max(0, since) * Rate / time.Second)
 		pcm = pcm[len(pcm)-available:]
 	}
-	start := now.Add(-time.Duration(len(pcm)) * time.Second / Rate)
-	marks := landmarks(pcm)
+	grid := engine.main.update(pcm, true)
+	start := now.Add(-time.Duration(len(pcm)-grid.skip) * time.Second / Rate)
+	engine.audio.landmarks(grid.frames, .983, primaryPairs)
+	engine.groups = engine.groups[:0]
 	var matches [Count]evidence
 	for _, lib := range engine.libs {
 		if !needsLibrary(lib.kind, styles) {
 			continue
 		}
-		engine.match(lib, marks, start, now, &matches)
+		engine.match(lib, start, now, &matches)
 	}
 	matches[Radio].excludeShared(matches[Music].discovery())
 	matches[Podcast].excludeShared(matches[Music].discovery())
 	matches[Police].excludeShared(matches[NPC].discovery())
+	matches[Police].requireConfirmation = matches[Police].best.overlapsSpeech(matches[NPC].best)
 	engine.probeDispatch(pcm, now, &matches[Police])
 	for _, lib := range engine.libs {
 		for _, kind := range []Kind{lib.kind, Podcast} {
@@ -379,8 +489,9 @@ func (state *lock) advance(lib *library, result evidence, now time.Time, offset 
 	}
 	earlyDispatch := lib.kind == Police && candidate.votes >= 12 && candidate.votes >= 3*result.runner.votes &&
 		now.Sub(candidate.last) <= 180*time.Millisecond && now.Sub(candidate.prior) <= 300*time.Millisecond
-	if continuous || candidate.votes < 16 && !earlyDispatch {
+	if continuous || result.requireConfirmation || candidate.votes < 16 && !earlyDispatch {
 		if state.pending.id != candidate.id || state.pending.origin.Sub(candidate.origin).Abs() > 100*time.Millisecond {
+			candidate.pairs = nil
 			state.pending = candidate
 			return nil
 		}

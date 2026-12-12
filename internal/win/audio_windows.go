@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -44,10 +45,24 @@ type completion struct {
 	err    error
 }
 
+var pendingActivations sync.Map
+
+func newCompletion() *completion {
+	handler := &completion{table: &callbacks, done: make(chan struct{})}
+	handler.refs.Store(1)
+	handler.pin.Pin(handler)
+	pendingActivations.Store(handler, struct{}{})
+	return handler
+}
+
 func release(handler *completion) uintptr {
 	left := handler.refs.Add(-1)
 	if left == 0 {
+		if handler.client != nil {
+			handler.client.call(2)
+		}
 		handler.pin.Unpin()
+		pendingActivations.Delete(handler)
 	}
 	return uintptr(left)
 }
@@ -82,16 +97,31 @@ var callbacks = [4]uintptr{
 	}),
 }
 
-func connect(pid uint32) (*object, error) {
+func (handler *completion) wait(ctx context.Context) (*object, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-handler.done:
+		if handler.err != nil {
+			return nil, handler.err
+		}
+		if handler.client == nil {
+			return nil, fmt.Errorf("进程音频不可用")
+		}
+		client := handler.client
+		handler.client = nil
+		return client, nil
+	}
+}
+
+func connect(ctx context.Context, pid uint32) (*object, error) {
 	device, _ := windows.UTF16PtrFromString(`VAD\Process_Loopback`)
 	params := [3]uint32{1, pid, 0}
 	prop := struct {
 		Variant, Size uint64
 		Blob          unsafe.Pointer
 	}{65, uint64(unsafe.Sizeof(params)), unsafe.Pointer(&params)}
-	handler := &completion{table: &callbacks, done: make(chan struct{})}
-	handler.refs.Store(1)
-	handler.pin.Pin(handler)
+	handler := newCompletion()
 	defer release(handler)
 	var operation *object
 	result, _, _ := activate.Call(uintptr(unsafe.Pointer(device)), uintptr(unsafe.Pointer(&clientIID)), uintptr(unsafe.Pointer(&prop)), uintptr(unsafe.Pointer(handler)), uintptr(unsafe.Pointer(&operation)))
@@ -99,14 +129,7 @@ func connect(pid uint32) (*object, error) {
 		return nil, err
 	}
 	defer operation.call(2)
-	<-handler.done
-	if handler.err != nil {
-		return nil, handler.err
-	}
-	if handler.client == nil {
-		return nil, fmt.Errorf("进程音频不可用")
-	}
-	return handler.client, nil
+	return handler.wait(ctx)
 }
 
 type converter struct {
@@ -156,7 +179,7 @@ func Capture(ctx context.Context, pid uint32, output chan<- Packet) error {
 		return err
 	}
 	defer windows.CoUninitialize()
-	client, err := connect(pid)
+	client, err := connect(ctx, pid)
 	if err != nil {
 		return err
 	}

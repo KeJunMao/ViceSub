@@ -148,7 +148,7 @@ func (view view) ready(cx *core.Scope) core.Node {
 	finish.Style.Width, finish.Style.Height = core.Pt(226), core.Pt(44)
 	finish.AutoFocus = true
 	return view.setupPage(cx, centered(14, mark(74), view.title("一切就绪", 32),
-		text("保持 ViceSub 运行，启动 GTA VI 就好。", 16, view.muted)),
+		text("游戏和 ViceSub，先打开哪个都可以。", 16, view.muted)),
 		view.card(row(icon(lucide.PackageCheck(), 24, view.good), flexible(view.title("资源已安装", 15),
 			text("四组字幕均已就绪，断网也能使用。", 13, view.muted))),
 			view.divider(), row(icon(lucide.Gamepad2(), 24, view.accent), flexible(view.title("自动连接游戏", 15),
