@@ -30,12 +30,13 @@ func init() {
 }
 
 func spectrum(pcm []float64) [256]float64 {
-	var bins [window]complex128
-	for index, weight := range hann {
-		bins[bits.Reverse16(uint16(index))>>7] = complex(weight*pcm[index], 0)
+	var bins [window / 2]complex128
+	for index := range bins {
+		even := 2 * index
+		bins[bits.Reverse8(uint8(index))] = complex(hann[even]*pcm[even], hann[even+1]*pcm[even+1])
 	}
-	for width := 2; width <= window; width *= 2 {
-		for base := 0; base < window; base += width {
+	for width := 2; width <= len(bins); width *= 2 {
+		for base := 0; base < len(bins); base += width {
 			for index := 0; index < width/2; index++ {
 				low := base + index
 				high := low + width/2
@@ -46,7 +47,10 @@ func spectrum(pcm []float64) [256]float64 {
 	}
 	var power [256]float64
 	for index := range power {
-		value := bins[index]
+		packed := bins[index]
+		mirror := cmplx.Conj(bins[(-index)&(len(bins)-1)])
+		even, odd := (packed+mirror)*.5, (packed-mirror)*(-.5i)
+		value := even + roots[index]*odd
 		power[index] = math.Log(max(1e-30, real(value)*real(value)+imag(value)*imag(value)))
 	}
 	return power
@@ -96,10 +100,19 @@ func (mask *envelope) decay(factor float64) {
 	}
 }
 
-func (mask *envelope) raise(center int, level float64) {
-	for bin := range mask {
-		distance := max(bin-center, center-bin)
-		mask[bin] = max(mask[bin], level*spread[distance])
+func (mask *envelope) raise(center int, level, threshold float64) {
+	mask[center] = max(mask[center], level)
+	for distance := 1; distance < len(spread); distance++ {
+		value := level * spread[distance]
+		if value < threshold {
+			break
+		}
+		if left := center - distance; left >= 0 {
+			mask[left] = max(mask[left], value)
+		}
+		if right := center + distance; right < len(mask) {
+			mask[right] = max(mask[right], value)
+		}
 	}
 }
 
@@ -186,15 +199,21 @@ type peakFrame struct {
 	count  int
 }
 
-type analyzer struct {
-	candidates []peakFrame
-	points     []point
-	marks      []mark
-	extra      []mark
-	limit      int
+type peak struct {
+	point
+	strong bool
 }
 
-func (analysis *analyzer) peaks(frames []spectrumFrame, decay float64) []point {
+type analyzer struct {
+	frames     []spectrumFrame
+	candidates []peakFrame
+	points     []peak
+	marks      []mark
+	extra      []mark
+	recovery   []mark
+}
+
+func (analysis *analyzer) peaks(frames []spectrumFrame, decay, threshold float64) []peak {
 	if len(frames) == 0 {
 		return analysis.points[:0]
 	}
@@ -210,6 +229,9 @@ func (analysis *analyzer) peaks(frames []spectrumFrame, decay float64) []point {
 		}
 	}
 	average /= float64(len(frames) * len(frames[0].power))
+	if loudest-average < 5 {
+		decay = min(decay, .95)
+	}
 	var baseline, mask envelope
 	for bin := range baseline {
 		baseline[bin] = average
@@ -224,7 +246,7 @@ func (analysis *analyzer) peaks(frames []spectrumFrame, decay float64) []point {
 		strongest := &analysis.candidates[frame]
 		strongest.count = 0
 		for bin, level := range &levels {
-			if level < math.Ln10 || level <= mask[bin] || bin > 0 && level <= levels[bin-1] || bin+1 < len(levels) && level < levels[bin+1] {
+			if level < threshold || level <= mask[bin] || bin > 0 && level <= levels[bin-1] || bin+1 < len(levels) && level < levels[bin+1] {
 				continue
 			}
 			for rank := range strongest.bins {
@@ -238,7 +260,7 @@ func (analysis *analyzer) peaks(frames []spectrumFrame, decay float64) []point {
 		}
 		for rank, bin := range strongest.bins[:strongest.count] {
 			strongest.levels[rank] = levels[bin]
-			mask.raise(bin, levels[bin])
+			mask.raise(bin, levels[bin], threshold)
 		}
 		mask.decay(decay)
 	}
@@ -250,32 +272,49 @@ func (analysis *analyzer) peaks(frames []spectrumFrame, decay float64) []point {
 		for rank, bin := range strongest.bins[:strongest.count] {
 			level := strongest.levels[rank]
 			if level >= mask[bin] {
-				mask.raise(bin, level)
-				points = append(points, point{frame, bin})
+				mask.raise(bin, level, threshold)
+				points = append(points, peak{point{frame, bin}, level >= 4*math.Ln2})
 			}
 		}
-		slices.SortFunc(points[start:], func(first, second point) int { return second.bin - first.bin })
+		slices.SortFunc(points[start:], func(first, second peak) int { return second.bin - first.bin })
 		mask.decay(decay)
 	}
 	slices.Reverse(points)
 	return points
 }
 
-func (analysis *analyzer) landmarks(frames []spectrumFrame, decay float64, limit int) {
-	analysis.limit = limit
+func (analysis *analyzer) landmarks(frames []spectrumFrame, probe bool) {
+	analysis.frames = frames
+	analysis.recovery = analysis.recovery[:0]
 	analysis.extra = analysis.extra[:0]
-	analysis.points = analysis.peaks(frames, decay)
-	analysis.marks = pairPeaks(analysis.marks[:0], analysis.points, 0, limit)
-}
-
-func (analysis *analyzer) additionalPairs() []mark {
-	if len(analysis.extra) == 0 {
-		analysis.extra = pairPeaks(analysis.extra, analysis.points, analysis.limit, 10)
+	if probe {
+		analysis.points = analysis.peaks(frames, .95, math.Ln10)
+		analysis.marks, _ = pairPeaks(analysis.marks[:0], nil, analysis.points, 6, 0)
+		return
 	}
-	return analysis.extra
+	analysis.points = analysis.peaks(frames, .983, math.Ln10)
+	strong := 0
+	for _, point := range analysis.points {
+		if point.strong {
+			strong++
+		}
+	}
+	primary := max(2, len(frames)/max(1, strong))
+	if strong*5 < len(frames) {
+		primary = 10
+	}
+	analysis.marks, analysis.extra = pairPeaks(analysis.marks[:0], analysis.extra, analysis.points, 10, primary)
 }
 
-func pairPeaks(marks []mark, points []point, skip, limit int) []mark {
+func (analysis *analyzer) recoveryPairs() []mark {
+	if len(analysis.recovery) == 0 {
+		analysis.points = analysis.peaks(analysis.frames, .90, 2)
+		analysis.recovery, _ = pairPeaks(analysis.recovery, nil, analysis.points, 24, 0)
+	}
+	return analysis.recovery
+}
+
+func pairPeaks(marks, extra []mark, points []peak, limit, primary int) ([]mark, []mark) {
 	for index, anchor := range points {
 		paired := 0
 		for _, target := range points[index+1:] {
@@ -288,11 +327,14 @@ func pairPeaks(marks []mark, points []point, skip, limit int) []mark {
 				continue
 			}
 			paired++
-			if paired > skip {
-				hash := anchor.bin<<12 | (diff&63)<<6 | delay
-				marks = append(marks, mark{uint32(hash), anchor.frame, target.frame})
+			hash := anchor.bin<<12 | (diff&63)<<6 | delay
+			pair := mark{uint32(hash), anchor.frame, target.frame}
+			if primary == 0 || paired <= primary && (anchor.strong || target.strong) {
+				marks = append(marks, pair)
+			} else {
+				extra = append(extra, pair)
 			}
 		}
 	}
-	return marks
+	return marks, extra
 }

@@ -123,6 +123,78 @@ func TestBroadcastConfirmation(t *testing.T) {
 	}
 }
 
+func TestPendingEvidence(t *testing.T) {
+	now := time.Unix(100, 0)
+	lib := &library{kind: Music}
+	weak := hit{id: 7, votes: 6, origin: now.Add(-time.Second), last: now, prior: now.Add(-90 * time.Millisecond), pairs: []vote{{}}}
+	var state lock
+	state.advance(lib, evidence{best: weak, runner: hit{id: 8, votes: 5}}, now, 0)
+	if state.pending.id != 0 {
+		t.Fatal("ambiguous signal started confirmation")
+	}
+	state.advance(lib, evidence{best: weak}, now, 0)
+	if state.Track != nil || state.pending.id != weak.id || state.pending.pairs != nil {
+		t.Fatal("weak evidence should only retain timing for confirmation")
+	}
+	strong := weak
+	strong.votes = 18
+	state.advance(lib, evidence{best: strong}, now.Add(200*time.Millisecond), 0)
+	if state.Track != nil {
+		t.Fatal("reprocessing the same audio confirmed a pending match")
+	}
+	state.advance(lib, evidence{}, now.Add(pendingLimit+time.Millisecond), 0)
+	if state.pending.id != 0 {
+		t.Fatal("stale pending evidence")
+	}
+}
+
+func TestSharedPodcastIntro(t *testing.T) {
+	start := time.Unix(10, 0)
+	var pairs []vote
+	for index := range 144 {
+		frame := index / 2
+		pairs = append(pairs, vote{mark{uint32(index+1) << 12, frame, frame + 3}, 5})
+	}
+	now := start.Add(frameDuration(76))
+	result := evidence{best: score(Podcast, 1, pairs, start, now), runner: hit{id: 2, votes: 112, pairs: pairs[:112]}}
+	if result.discovery().id != 0 {
+		t.Fatal("expected the shared intro to obscure the lead")
+	}
+	stale := result
+	stale.runner.pairs = pairs[32:]
+	stale.resolveIntro(start, now)
+	if stale.discovery().id != 0 {
+		t.Fatal("old distinct evidence broke a current tie")
+	}
+	result.resolveIntro(start, now)
+	if result.discovery().id != 1 {
+		t.Fatal("missed a distinct recent segment after the common intro")
+	}
+}
+
+func TestChannelEvidenceUsesReferenceIndex(t *testing.T) {
+	start := time.Unix(10, 0)
+	lib := &library{kind: Music, cap: 240, bits: 15, offsets: make([]uint32, 13), packed: make([]byte, 128+12*4)}
+	song := hit{id: 10, votes: 9, origin: start.Add(-frameDuration(100))}
+	broadcast := hit{id: 11, votes: 12}
+	for index := range 12 {
+		lib.offsets[index+1] = uint32(index + 1)
+		binary.LittleEndian.PutUint32(lib.packed[128+4*index:], uint32(song.id<<lib.bits|(index+100)))
+		broadcast.pairs = append(broadcast.pairs, vote{mark{uint32(index), index, index + 4}, 50})
+	}
+	result := evidence{best: broadcast, continuation: broadcast}
+	result.excludeShared(lib, song, start)
+	if result.best.id != 0 || result.continuation.id != 0 {
+		t.Fatal("extra queries promoted the same song to an independent broadcast")
+	}
+	result.best = broadcast
+	song.origin = song.origin.Add(time.Second)
+	result.excludeShared(lib, song, start)
+	if result.best.id != broadcast.id {
+		t.Fatal("unrelated playback positions were treated as shared evidence")
+	}
+}
+
 func TestIndexedEvidence(t *testing.T) {
 	engine := &Engine{buckets: make([]byte, 1<<12)}
 	const count = 13
@@ -160,7 +232,6 @@ func TestIndexedEvidence(t *testing.T) {
 	if probe(repeated, 28).id != 0 || probe(append(repeated, marks...), 46).votes != count {
 		t.Fatal("bucket collisions changed the exact vote count")
 	}
-	engine.audio.limit = primaryPairs
 	engine.audio.extra = marks
 	if match := probe([]mark{marks[0], marks[4], marks[9], marks[12]}, 46); match.id != 51 || match.votes != count {
 		t.Fatal("additional pairs failed to confirm a weak alignment", match)
@@ -221,6 +292,34 @@ func TestSpectrumCache(t *testing.T) {
 	check(stream[3527:Buffer+3527], 0)
 }
 
+func TestRealSpectrum(t *testing.T) {
+	pcm := mixedAudio(window, .04, 27)
+	for bin, power := range spectrum(pcm) {
+		var cosine, sine float64
+		for index, sample := range pcm {
+			sin, cos := math.Sincos(2 * math.Pi * float64(index*bin) / window)
+			cosine += sample * hann[index] * cos
+			sine += sample * hann[index] * sin
+		}
+		want := math.Log(max(1e-30, cosine*cosine+sine*sine))
+		if math.IsNaN(power) || math.Abs(power-want) > 1e-9 {
+			t.Fatalf("bin %d power %v, direct transform %v", bin, power, want)
+		}
+	}
+}
+
+func TestPairPriority(t *testing.T) {
+	points := []peak{{point{0, 50}, false}, {point{2, 55}, false}, {point{4, 51}, true}, {point{6, 52}, true}}
+	primary, extra := pairPeaks(nil, nil, points, 10, 2)
+	if len(primary) != 4 || len(extra) != 2 || primary[0].end != 4 || extra[0].end != 2 || extra[1].end != 6 {
+		t.Fatal("weak or distant pairs should be reserved for refinement", primary, extra)
+	}
+	all, skipped := pairPeaks(nil, nil, points, 10, 0)
+	if len(skipped) != 0 || len(all) != len(primary)+len(extra) {
+		t.Fatal("lost pairs between search stages")
+	}
+}
+
 func TestFingerprintFormat(t *testing.T) {
 	pcm := make([]float64, hop*18)
 	for _, peak := range []point{{3, 80}, {8, 69}, {13, 91}} {
@@ -231,7 +330,7 @@ func TestFingerprintFormat(t *testing.T) {
 	var cache spectrumCache
 	var analysis analyzer
 	grid := cache.update(pcm, false)
-	analysis.landmarks(grid.frames, .983, 3)
+	analysis.landmarks(grid.frames, false)
 	for _, mark := range analysis.marks {
 		if mark.frame == 3 && mark.hash == 80<<12|53<<6|5 {
 			return

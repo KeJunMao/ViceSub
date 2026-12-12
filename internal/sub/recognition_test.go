@@ -31,12 +31,16 @@ func mixedAudio(length int, noise float64, seed uint64) []float64 {
 func BenchmarkRecognition(b *testing.B) {
 	engine := originalEngine(b)
 	clip := synth(testLibrary(engine, Radio), 51, 0)
-	for _, scenario := range []string{"ambient", "broadcast"} {
+	for _, scenario := range []string{"ambient", "broadcast", "noisy"} {
 		b.Run(scenario, func(b *testing.B) {
 			styles := Defaults()
 			step := int(engine.AnalysisInterval(styles) * Rate / time.Second)
-			stream := mixedAudio(Buffer+step*80, .012, 8)
-			if scenario == "broadcast" {
+			noise := .012
+			if scenario == "noisy" {
+				noise = .2
+			}
+			stream := mixedAudio(Buffer+step*80, noise, 8)
+			if scenario != "ambient" {
 				for index := range stream {
 					stream[index] += clip[index%len(clip)]
 				}
@@ -77,6 +81,61 @@ func TestNoisyRecognitionValidation(t *testing.T) {
 		NPC:     {3277, 7564, 15193, 18110, 27419, 34007},
 		Police:  {110123, 298217, 546002, 612169, 825802, 1024719},
 	})
+}
+
+func TestNoisyRecognitionShortSpeech(t *testing.T) {
+	checkNoisyRecognition(t, [Count][]int{
+		Radio:   {342, 1283, 2160, 3329, 4214, 4992},
+		Podcast: {4, 7, 9, 13, 16, 17},
+		Music:   {62, 206, 364, 490, 579, 686},
+		NPC:     {2112, 9127, 14384, 21631, 28227, 33321},
+		Police:  {81730, 303090, 420060, 657103, 803718, 1045200},
+	})
+}
+
+func TestSimultaneousTracks(t *testing.T) {
+	engine := originalEngine(t)
+	styles := Defaults()
+	for _, sample := range []struct {
+		kind        Kind
+		song, voice int
+	}{
+		{NPC, 100, 1201}, {NPC, 390, 11000}, {NPC, 62, 2112}, {NPC, 364, 14384},
+		{Radio, 510, 3150}, {Radio, 602, 1020}, {Radio, 206, 1283}, {Radio, 579, 4214},
+	} {
+		engine.Reset()
+		song := synth(testLibrary(engine, Music), sample.song, 800)
+		voice := synth(testLibrary(engine, sample.kind), sample.voice, 0)
+		onset := Rate/2 + 93
+		stream := mixedAudio(Buffer, .012, uint64(sample.song))
+		for index := range stream {
+			stream[index] += song[index]
+			if index >= onset {
+				stream[index] += voice[index-onset]
+			}
+		}
+		var expected [Count]int
+		expected[Music], expected[sample.kind] = sample.song, sample.voice
+		together := false
+		for end := Rate / 3; end <= len(stream); end += int(engine.AnalysisInterval(styles) * Rate / time.Second) {
+			now := time.Unix(100, 0).Add(time.Duration(end) * time.Second / Rate)
+			plays, err := engine.Step(stream[:end], now, styles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for kind, play := range plays {
+				if play.Track != nil && (play.Track.ID != expected[kind] || Kind(kind) == sample.kind && end < onset) {
+					t.Fatalf("mix %v triggered %s %d at sample %d", expected, Names[kind], play.Track.ID, end)
+				}
+			}
+			if plays[Music].Track != nil && plays[sample.kind].Track != nil {
+				together = true
+			}
+		}
+		if !together {
+			t.Errorf("did not recognize both tracks in mix %v", expected)
+		}
+	}
 }
 
 func checkNoisyRecognition(t *testing.T, tracks [Count][]int) {
@@ -140,7 +199,7 @@ func checkNoisyRecognition(t *testing.T, tracks [Count][]int) {
 		t.Logf("noise %.3f detected %d/%d mean first lock %v", noise, detected[trial], trials[trial], elapsed[trial]/time.Duration(max(1, detected[trial])))
 		minimum := trials[trial]
 		if trial == len(levels)-1 {
-			minimum = trials[trial] * 3 / 4
+			minimum = trials[trial] - 2
 		}
 		if detected[trial] < minimum {
 			t.Errorf("noise %.3f detected %d, expected at least %d", noise, detected[trial], minimum)
