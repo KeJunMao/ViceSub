@@ -1,0 +1,79 @@
+name: Windows
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify sources and version
+        shell: pwsh
+        run: |
+          $unformatted = gofmt -l app internal
+          if ($LASTEXITCODE -ne 0 -or $unformatted) { throw "gofmt failed $unformatted" }
+          if (Test-Path app/resources) { throw "Unexpected embedded resources" }
+          $version = (Select-String '^version:\s+(\d+\.\d+\.\d+)$' app/nsgo.yaml).Matches.Groups[1].Value
+          if (!$version) { throw "Missing application version" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw "Expected tag v$version" }
+          go mod download
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go mod tidy -diff
+      - run: go vet ./...
+      - run: go test -count=1 -timeout 3m ./...
+      - run: go tool nsgo check -target windows_x64
+        working-directory: app
+      - run: go tool nsgo test .
+        working-directory: app
+      - run: go tool nsgo build -target windows_x64
+        working-directory: app
+      - name: Check installer contents
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem dist/releases/*-windows-x64-setup.exe)
+          if ($files.Count -ne 1 -or $files[0].Length -gt 100MB) { throw "Unexpected installer" }
+          if (Get-ChildItem dist -Recurse -File -Include *.zip,*.sqlite,*.npy) { throw "Database files in build" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: vicesub-windows-x64
+          if-no-files-found: error
+          path: dist/releases/*-windows-x64-setup.exe
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: vicesub-windows-x64
+      - name: Publish Windows installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "ViceSub $GITHUB_REF_NAME" ./*.exe

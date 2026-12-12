@@ -1,0 +1,105 @@
+package win
+
+import (
+	"os"
+	"sort"
+	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+type Process struct {
+	ID   uint32
+	Name string
+}
+
+func Processes() ([]Process, error) {
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(snapshot)
+	var entry windows.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	var result []Process
+	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
+		if entry.ProcessID > 4 && entry.ProcessID != uint32(os.Getpid()) {
+			result = append(result, Process{entry.ProcessID, windows.UTF16ToString(entry.ExeFile[:])})
+		}
+	}
+	if err != windows.ERROR_NO_MORE_FILES {
+		return nil, err
+	}
+	sort.Slice(result, func(left, right int) bool {
+		return strings.ToLower(result[left].Name) < strings.ToLower(result[right].Name)
+	})
+	return result, nil
+}
+
+func Find(all []Process, target Process) Process {
+	var fallback Process
+	for _, proc := range all {
+		if strings.EqualFold(proc.Name, target.Name) {
+			if proc.ID == target.ID {
+				return proc
+			}
+			if fallback.ID == 0 {
+				fallback = proc
+			}
+		}
+	}
+	return fallback
+}
+
+var user32 = windows.NewLazySystemDLL("user32.dll")
+var getClient = user32.NewProc("GetClientRect")
+var toScreen = user32.NewProc("ClientToScreen")
+var iconic = user32.NewProc("IsIconic")
+
+type Area struct {
+	Left, Top, Width, Height int32
+}
+
+type search struct {
+	id   uint32
+	area Area
+}
+
+var enumerate = windows.NewCallback(func(handle windows.HWND, result *search) uintptr {
+	if !windows.IsWindowVisible(handle) {
+		return 1
+	}
+	var pid uint32
+	windows.GetWindowThreadProcessId(handle, &pid)
+	if pid != result.id {
+		return 1
+	}
+	if minimized, _, _ := iconic.Call(uintptr(handle)); minimized != 0 {
+		return 1
+	}
+	var rect windows.Rect
+	if ok, _, _ := getClient.Call(uintptr(handle), uintptr(unsafe.Pointer(&rect))); ok == 0 {
+		return 1
+	}
+	if rect.Right*rect.Bottom <= result.area.Width*result.area.Height {
+		return 1
+	}
+	if ok, _, _ := toScreen.Call(uintptr(handle), uintptr(unsafe.Pointer(&rect))); ok != 0 {
+		result.area = Area{rect.Left, rect.Top, rect.Right, rect.Bottom}
+	}
+	return 1
+})
+
+func Locate(pid uint32, background bool) Area {
+	if !background {
+		var foreground uint32
+		windows.GetWindowThreadProcessId(windows.GetForegroundWindow(), &foreground)
+		if foreground != pid {
+			return Area{}
+		}
+	}
+	result := search{id: pid}
+	windows.EnumWindows(enumerate, unsafe.Pointer(&result))
+	return result.area
+}

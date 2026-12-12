@@ -1,0 +1,336 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/nsgo-dev/nsgo"
+	"github.com/nsgo-dev/nsgo/core"
+	"vicesub/internal/live"
+	"vicesub/internal/setup"
+	"vicesub/internal/sub"
+	"vicesub/internal/win"
+)
+
+const (
+	home = iota
+	resources
+	appearance
+	processes
+)
+
+type preferences struct {
+	Process, Directory, Custom string
+	Source                     int
+	LayoutVersion              int
+	Background                 bool
+	Styles                     sub.Styles
+}
+
+func (config *preferences) upgradeLayout() {
+	if config.LayoutVersion != 0 {
+		return
+	}
+	defaults := sub.Defaults()
+	for kind, old := range map[sub.Kind]sub.Style{
+		sub.Music:  {Left: 50, Top: 70, Color: "#73F2D0"},
+		sub.NPC:    {Left: 50, Top: 88},
+		sub.Police: {Left: 17, Top: 18, Color: "#FFD580"},
+	} {
+		style := &config.Styles[kind]
+		if style.Left == old.Left && style.Top == old.Top {
+			style.Left, style.Top = defaults[kind].Left, defaults[kind].Top
+		}
+		if style.Color == old.Color {
+			style.Color = defaults[kind].Color
+		}
+	}
+	config.LayoutVersion = 1
+}
+
+type application struct {
+	cx                *core.Scope
+	config            *core.Signal[preferences]
+	page              *core.Signal[int]
+	kind              *core.Signal[sub.Kind]
+	paused, busy      *core.Signal[bool]
+	status            *core.Signal[live.Status]
+	plan              *core.Signal[*setup.Plan]
+	notice, saveError *core.Signal[string]
+	progress          *core.Signal[float64]
+	imports           map[string]string
+	release           setup.Release
+	latest            func(context.Context) (setup.Release, error)
+	pid               uint32
+	changes           chan live.Options
+	stop, cancel      context.CancelFunc
+	stopped           <-chan struct{}
+	generation        int
+}
+
+func Root(cx *core.Scope) core.Node {
+	return screen(cx, true)
+}
+
+func screen(cx *core.Scope, detect bool) core.Node {
+	return resourceScreen(cx, detect, setup.Latest)
+}
+
+func resourceScreen(cx *core.Scope, detect bool, latest func(context.Context) (setup.Release, error)) core.Node {
+	cx.SetTitle("ViceSub   ·   GTA VI 实时字幕助手")
+	defaults := preferences{Process: "vodka.exe", Background: true, Styles: sub.Defaults()}
+	config := defaults
+	if raw, exists := cx.Storage().GetItem("preferences"); exists {
+		if json.Unmarshal([]byte(raw), &config) != nil || config.Source < 0 || config.Source > 2 {
+			config = defaults
+		}
+	}
+	config.upgradeLayout()
+	app := &application{
+		cx: cx, config: core.NewSignal(cx, config), page: core.NewSignal(cx, home), kind: core.NewSignal(cx, sub.Radio),
+		paused: core.NewSignal(cx, false), busy: core.NewSignal(cx, false), status: core.NewSignal(cx, live.Status{Message: "正在检查资源"}),
+		plan: core.NewSignal(cx, &setup.Plan{}), notice: core.NewSignal(cx, ""), progress: core.NewSignal(cx, 0.0),
+		saveError: core.NewSignal(cx, ""), imports: make(map[string]string), latest: latest,
+	}
+	cx.Cleanup(func() {
+		if app.cancel != nil {
+			app.cancel()
+		}
+		if app.stop != nil {
+			app.stop()
+		}
+	})
+	app.overlay()
+	if detect {
+		app.scan(detectLocal)
+	}
+	return app.layout()
+}
+
+func (app *application) options() live.Options {
+	config := app.config.GetUntracked()
+	return live.Options{Target: win.Process{ID: app.pid, Name: config.Process}, Background: config.Background, Paused: app.paused.GetUntracked(), Styles: config.Styles}
+}
+
+func (app *application) notify() {
+	if app.changes != nil {
+		select {
+		case <-app.changes:
+		default:
+		}
+		app.changes <- app.options()
+	}
+}
+
+func (app *application) edit(change func(*preferences)) {
+	config := app.config.GetUntracked()
+	change(&config)
+	app.config.Set(config)
+	raw, err := json.Marshal(config)
+	if err == nil {
+		err = app.cx.Storage().SetItem("preferences", string(raw))
+	}
+	if err != nil {
+		app.saveError.Set("保存失败 · " + err.Error())
+	} else {
+		app.saveError.Set("")
+	}
+	app.notify()
+}
+
+type resourceTask int
+
+const (
+	detectLocal resourceTask = iota
+	checkLatest
+	installResources
+)
+
+func (app *application) scan(task resourceTask) {
+	if app.busy.GetUntracked() {
+		return
+	}
+	app.busy.Set(true)
+	app.progress.Set(0)
+	app.notice.Set("正在检测本地数据库…")
+	config := app.config.GetUntracked()
+	release := app.release
+	base := release.Base(config.Source == 1)
+	if config.Source == 2 {
+		base = config.Custom
+	}
+	root := filepath.Join(app.cx.DataDir(), "GameSub")
+	exe, _ := os.Executable()
+	working, _ := os.Getwd()
+	dirs := []string{config.Directory, filepath.Dir(exe), working}
+	if _, err := os.Stat(filepath.Join(working, "nsgo.yaml")); err == nil {
+		dirs = append(dirs, filepath.Dir(working))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	app.cancel = cancel
+	plan := app.plan.GetUntracked()
+	var stopped <-chan struct{}
+	if task == checkLatest {
+		app.notice.Set("正在查询最新数据库版本…")
+	}
+	if task == installResources && app.stop != nil {
+		app.generation++
+		app.stop()
+		stopped = app.stopped
+		app.stop, app.changes = nil, nil
+		app.status.Set(live.Status{Message: "正在安装资源…"})
+	}
+	go func() {
+		var err error
+		if task == checkLatest {
+			var latest setup.Release
+			latest, err = app.latest(ctx)
+			if err == nil {
+				release = latest
+			}
+		}
+		if task == installResources {
+			if stopped != nil {
+				<-stopped
+			}
+			err = plan.Install(ctx, base, func(label string, fraction float64) {
+				app.cx.Post(func() { app.notice.Set(label); app.progress.Set(fraction) })
+			})
+		}
+		result := release.Scan(root, dirs, app.imports)
+		app.cx.Post(func() {
+			cancel()
+			app.cancel = nil
+			app.release = release
+			app.plan.Set(&result)
+			app.busy.Set(false)
+			app.progress.Set(0)
+			app.notice.Set("")
+			if errors.Is(err, context.Canceled) {
+				app.notice.Set("已取消")
+			} else if err != nil && task == checkLatest {
+				app.notice.Set("查询更新失败，仍可使用当前资源或导入 ZIP · " + err.Error())
+			} else if err != nil {
+				app.notice.Set("安装未完成 · " + err.Error())
+			}
+			if len(plan.Items) == 0 && !result.Ready() && app.page.GetUntracked() == home {
+				app.page.Set(resources)
+			}
+			if task == installResources && err == nil && result.Ready() && !result.Pending() {
+				app.page.Set(home)
+			}
+			if task != checkLatest {
+				app.listen(result)
+			}
+			if task == detectLocal && len(plan.Items) == 0 && result.Download > 0 {
+				app.scan(checkLatest)
+			}
+		})
+	}()
+}
+
+func (app *application) listen(plan setup.Plan) {
+	app.generation++
+	generation := app.generation
+	if app.stop != nil {
+		app.stop()
+		app.changes = nil
+	}
+	dirs := map[string]string{}
+	for _, item := range plan.Items {
+		if item.Dir != "" {
+			dirs[item.ID] = item.Dir
+		}
+	}
+	if len(dirs) == 0 {
+		app.status.Set(live.Status{Message: "请先完成资源设置"})
+		return
+	}
+	app.status.Set(live.Status{Message: "正在打开音频指纹库…"})
+	ctx, cancel := context.WithCancel(context.Background())
+	app.stop = cancel
+	app.changes = make(chan live.Options, 1)
+	stopped := make(chan struct{})
+	app.stopped = stopped
+	options, changes := app.options(), app.changes
+	go func() {
+		defer close(stopped)
+		live.Run(ctx, dirs, options, changes, func(status live.Status) {
+			app.cx.Post(func() {
+				if generation == app.generation {
+					app.status.Set(status)
+				}
+			})
+		})
+	}()
+}
+
+func (app *application) chooseZIP() {
+	app.cx.PickFiles(core.PickFilesOptions{Title: "选择原始数据库 ZIP", Multiple: true, Types: []string{".zip"}}, func(files []core.File, err error) {
+		if err != nil {
+			app.notice.Set(err.Error())
+			return
+		}
+		if len(files) == 0 || app.busy.GetUntracked() {
+			return
+		}
+		picked := map[string]string{}
+		for _, file := range files {
+			if pack, ok := setup.ParsePackage(file.Name); ok {
+				picked[pack.ID] = file.Path
+			}
+		}
+		if len(picked) == 0 {
+			app.notice.Set("未找到数据库 ZIP，请保留含版本日期的原始文件名。")
+			return
+		}
+		for id, path := range picked {
+			app.imports[id] = path
+		}
+		app.release = setup.Release{}
+		app.scan(detectLocal)
+	})
+}
+
+func (app *application) chooseDirectory() {
+	app.cx.PickDirectories(core.PickDirectoriesOptions{Title: "选择 GameSub 或其上级目录"}, func(dirs []core.Directory, err error) {
+		if err != nil {
+			app.notice.Set(err.Error())
+			return
+		}
+		if len(dirs) == 0 || app.busy.GetUntracked() {
+			return
+		}
+		app.edit(func(config *preferences) { config.Directory = dirs[0].Path })
+		app.release = setup.Release{}
+		app.scan(detectLocal)
+	})
+}
+
+func (app *application) resourceStatus() string {
+	plan := app.plan.Get()
+	if len(plan.Items) == 0 {
+		return "检查中"
+	}
+	count := 0
+	for _, item := range plan.Items {
+		if item.Dir != "" {
+			count++
+		}
+	}
+	if app.status.Get().Failure {
+		return "数据库打开失败"
+	}
+	return fmt.Sprintf("%d / 4 资源就绪", count)
+}
+
+func main() {
+	nsgo.Run(func(cx *core.Scope) {
+		cx.SetShutdownMode(core.ShutdownOnMainWindowClose)
+		nsgo.SetMainView(cx, Root)
+	}, nsgo.WindowSize(1020, 755), nsgo.WindowConstraints(core.WindowConstraints{MinWidth: 850, MinHeight: 620}))
+}
