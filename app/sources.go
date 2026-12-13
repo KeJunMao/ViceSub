@@ -16,18 +16,29 @@ const (
 	officialSource = iota
 	proxySource
 	customSource
-	sourceCount
+	firstExtraSource
 )
+
+var extraMirrors = [...]string{"gh-proxy.com", "ghproxy.imciel.com", "fastgit.cc"}
+
+const sourceCount = firstExtraSource + len(extraMirrors)
 
 func (config preferences) sourceURL(release setup.Release) string {
 	if config.Source == customSource {
 		return strings.TrimSpace(config.Custom)
 	}
+	if config.Source >= firstExtraSource && config.Source < sourceCount {
+		return "https://" + extraMirrors[config.Source-firstExtraSource] + "/" + release.Base(false)
+	}
 	return release.Base(config.Source == proxySource)
 }
 
 func (config preferences) sourceNames() [sourceCount]string {
-	return [sourceCount]string{"官方源 · GitHub", "国内镜像 · ghfast.top", strings.TrimSpace(config.Custom)}
+	names := [sourceCount]string{"官方源 · GitHub", "国内镜像 · ghfast.top", strings.TrimSpace(config.Custom)}
+	for index, host := range extraMirrors {
+		names[firstExtraSource+index] = "国内镜像 · " + host
+	}
+	return names
 }
 
 type speedResult struct {
@@ -170,15 +181,13 @@ func (picker *sourcePicker) invalid() bool {
 func (picker *sourcePicker) selectName(name string) {
 	picker.query.Set("")
 	picker.edit(func(config *preferences) {
-		names := config.sourceNames()
-		switch name {
-		case names[officialSource]:
-			config.Source = officialSource
-		case names[proxySource]:
-			config.Source = proxySource
-		default:
-			config.Source, config.Custom = customSource, strings.TrimSpace(name)
+		for index, title := range config.sourceNames() {
+			if index != customSource && title == name {
+				config.Source = index
+				return
+			}
 		}
+		config.Source, config.Custom = customSource, strings.TrimSpace(name)
 	})
 }
 
@@ -198,9 +207,12 @@ func (picker *sourcePicker) items() []base.SelectItem {
 		names[customSource] = query
 	}
 	for index, name := range names {
-		if index != customSource || setup.ValidSource(name) {
+		if index != customSource {
 			items = append(items, base.SelectItem{Title: name, Value: name})
 		}
+	}
+	if name := names[customSource]; setup.ValidSource(name) {
+		items = append(items, base.SelectItem{Title: name, Value: name})
 	}
 	if !picker.open.Get() && picker.invalid() {
 		items = append(items, base.SelectItem{Title: query, Value: query, Disabled: true})

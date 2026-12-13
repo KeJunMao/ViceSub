@@ -89,6 +89,10 @@ func TestResourceSources(t *testing.T) {
 				return 420 << 10, nil
 			case release.Base(true):
 				return 0, context.DeadlineExceeded
+			case "https://gh-proxy.com/" + release.Base(false),
+				"https://ghproxy.imciel.com/" + release.Base(false),
+				"https://fastgit.cc/" + release.Base(false):
+				return 2 << 20, nil
 			case custom:
 				return 3 << 20, nil
 			default:
@@ -118,10 +122,16 @@ func TestResourceSources(t *testing.T) {
 	app.Find("text:420 KiB/s")
 	app.Find("text:超时")
 	capture(app, "library-sources")
-	if calls.Load() != 3 {
+	if int(calls.Load()) != sourceCount {
 		t.Fatal(calls.Load())
 	}
-	app.Press("role:option /国内镜像/")
+	app.Press("role:option /gh-proxy.com/")
+	if config := savedPreferences(t, app); config.sourceURL(release) != "https://gh-proxy.com/"+release.Base(false) || config.Custom != custom {
+		t.Fatal(config.Source, config.Custom)
+	}
+	app.Focus("id:source")
+	app.Key("down")
+	app.Press("role:option /ghfast.top/")
 	if config := savedPreferences(t, app); config.Source != proxySource || config.Custom != custom {
 		t.Fatal(config.Source, config.Custom)
 	}
@@ -190,6 +200,7 @@ func TestResourceDownload(t *testing.T) {
 }
 
 func TestCancelSpeedTest(t *testing.T) {
+	const builtInCount = sourceCount - 1
 	var stopped atomic.Int32
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		model := newApplication(cx, false)
@@ -204,11 +215,11 @@ func TestCancelSpeedTest(t *testing.T) {
 	app.Press("role:button 全部测速")
 	app.Key("escape")
 	app.Press("role:button 停止测速")
-	app.WaitUntil(time.Second, func() bool { return stopped.Load() == 2 })
+	app.WaitUntil(time.Second, func() bool { return int(stopped.Load()) == builtInCount })
 	app.Press("role:button 全部测速")
 	app.Key("escape")
 	app.Press("role:button 关闭")
-	app.WaitUntil(time.Second, func() bool { return stopped.Load() == 4 })
+	app.WaitUntil(time.Second, func() bool { return int(stopped.Load()) == 2*builtInCount })
 }
 
 func TestSavedResourceLocation(t *testing.T) {

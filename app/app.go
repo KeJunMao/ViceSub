@@ -102,7 +102,7 @@ func newApplication(cx *core.Scope, detect bool) *application {
 		if json.Unmarshal([]byte(raw), &config) != nil {
 			config = defaults
 		}
-		if config.Source < officialSource || config.Source > customSource || config.Source == customSource && !setup.ValidSource(config.Custom) {
+		if config.Source < officialSource || config.Source >= sourceCount || config.Source == customSource && !setup.ValidSource(config.Custom) {
 			config.Source = officialSource
 		}
 		if !filepath.IsAbs(config.DownloadDir) {
