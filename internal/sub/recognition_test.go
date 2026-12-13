@@ -174,6 +174,26 @@ func TestTrafficWithoutDispatch(t *testing.T) {
 	}
 }
 
+func TestHarmonicsWithoutDispatch(t *testing.T) {
+	engine := originalEngine(t)
+	for _, seed := range []uint64{18, 34, 210, 494, 798, 998, 1482, 1726, 2354, 2518, 2926, 4578, 4810} {
+		random := rand.New(rand.NewPCG(734561, seed))
+		pcm := trafficNoise(Buffer, seed)
+		level := random.Float64() * .25
+		fundamental := 130 + random.Float64()*130
+		var phase float64
+		for pos := range pcm {
+			pcm[pos] *= level
+			seconds := float64(pos) / Rate
+			phase += 2 * math.Pi * fundamental * (1 + .08*math.Sin(seconds*16) + .13*math.Cos(seconds*11)) / Rate
+			for harmonic := range 12 {
+				pcm[pos] += math.Sin(phase*float64(2+harmonic)) * .01 * (.8 + .6*math.Sin(float64(32+harmonic*7)*seconds))
+			}
+		}
+		checkBackgroundAudio(t, engine, seed, pcm)
+	}
+}
+
 func TestBackgroundWithoutDispatch(t *testing.T) {
 	engine := originalEngine(t)
 	mixes := []struct {
@@ -212,9 +232,7 @@ func TestBackgroundWithoutDispatch(t *testing.T) {
 	broadcast := synthClips(testLibrary(engine, Radio), programs, 0)
 	dialogue := synthClips(testLibrary(engine, NPC), voices, 0)
 	music := synthClips(testLibrary(engine, Music), songs, 800)
-	styles := Defaults()
 	for _, mix := range mixes {
-		engine.Reset()
 		stream := trafficNoise(Buffer, mix.seed)
 		for pos := range stream {
 			stream[pos] *= mix.level
@@ -228,16 +246,23 @@ func TestBackgroundWithoutDispatch(t *testing.T) {
 				stream[pos] += music[mix.song][pos]
 			}
 		}
-		for end := Rate / 3; end < len(stream); end += int(engine.AnalysisInterval(styles) * Rate / time.Second) {
-			now := time.Unix(100, 0).Add(time.Duration(end) * time.Second / Rate)
-			plays, err := engine.Step(stream[:end], now, styles)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if report := plays[Police].Track; report != nil {
-				t.Errorf("background mix %d triggered %s %d at sample %d", mix.seed, report.Role, report.ID, end)
-				break
-			}
+		checkBackgroundAudio(t, engine, mix.seed, stream)
+	}
+}
+
+func checkBackgroundAudio(t *testing.T, engine *Engine, seed uint64, pcm []float64) {
+	t.Helper()
+	engine.Reset()
+	styles := Defaults()
+	for end := Rate / 3; end <= len(pcm); end += int(engine.AnalysisInterval(styles) * Rate / time.Second) {
+		now := time.Unix(100, 0).Add(time.Duration(end) * time.Second / Rate)
+		plays, err := engine.Step(pcm[:end], now, styles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report := plays[Police].Track; report != nil {
+			t.Errorf("background mix %d triggered %s %d at sample %d", seed, report.Role, report.ID, end)
+			return
 		}
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const dispatchIsolatedPeaks = 8
+
 func (lib *library) referencePeaks(id int) []byte {
 	if id <= 0 || id >= len(lib.peakOffsets)-1 {
 		return nil
@@ -54,16 +56,16 @@ func (engine *Engine) dispatchCandidate(candidate hit) hit {
 
 func (engine *Engine) verifyDispatch(lib *library, start time.Time, result *evidence) {
 	candidate := result.discovery()
-	if candidate.verified || !candidate.compact || candidate.votes >= 12 || candidate.follows(engine.locks[Police].Play) {
+	if candidate.id == 0 || candidate.verified || candidate.votes >= 16 || candidate.follows(engine.locks[Police].Play) {
 		return
 	}
 	center := frameOffset(start.Sub(candidate.origin))
 	support := comparePeaks(lib.referencePeaks(candidate.id), engine.audio.frames, center)
-	if !support.consistent() {
+	if candidate.compact && candidate.votes < 12 && !support.consistent() {
 		result.best = hit{}
 	} else {
-		result.best.verified = support.strong()
-		result.best.tentative = candidate.tentative || !support.clearPeaks(candidate.votes)
+		result.best.verified = candidate.compact && support.strong()
+		result.best.tentative = candidate.tentative || !support.precise(candidate.pairs) || !support.clearPeaks(candidate.votes)
 	}
 }
 
@@ -71,9 +73,13 @@ func (engine *Engine) refineDispatch(lib *library, start, now time.Time, result 
 	if result.discovery().id == 0 && result.continuation.votes < 5 {
 		engine.recoverDispatch(lib, start, now, result)
 	}
+	primary := result.best
 	engine.verifyDispatch(lib, start, result)
 	if result.discovery().id == 0 && result.continuation.votes < 5 {
 		if speech := engine.searchSpeech(lib, start, now); speech.discovery().id != 0 {
+			if primary.id != speech.best.id && primary.votes >= dispatchVotes && speech.best.votes < 2*primary.votes {
+				speech.best.tentative = true
+			}
 			*result = speech
 		}
 	}
@@ -94,11 +100,29 @@ func (frame *spectrumFrame) prominent(bin int) bool {
 }
 
 type peakSupport struct {
-	matched, available, local, dominant int
-	distinct, transient                 uint64
+	matched, available, local, dominant, isolated int
+	distinct, transient                           uint64
+}
+
+func (support peakSupport) precise(pairs []vote) bool {
+	if support.isolated >= dispatchIsolatedPeaks {
+		return true
+	}
+	if support.isolated < 5 || support.isolated*2 < support.matched {
+		return false
+	}
+	low, high := window/2, 0
+	for _, pair := range pairs {
+		source, target := pair.bins()
+		low, high = min(low, source, target), max(high, source, target)
+	}
+	return high-low >= 80
 }
 
 func (support peakSupport) clearPeaks(votes int) bool {
+	if votes < dispatchVotes && support.isolated*2 < support.available {
+		return false
+	}
 	transients := bits.OnesCount64(support.transient)
 	if support.local*5 >= support.matched*4 {
 		if transients >= 8 && support.matched*6 >= support.available*5 {
@@ -149,6 +173,9 @@ func comparePeaks(reference []byte, frames []spectrumFrame, offset int) peakSupp
 			}
 			if index > 0 && index+1 < len(frames) && level >= frames[index-1].power[bin] && level >= frames[index+1].power[bin] {
 				support.local++
+				if level > slices.Max(frames[index-1].power[bin-2:bin+3])+.3 && level > slices.Max(frames[index+1].power[bin-2:bin+3])+.3 {
+					support.isolated++
+				}
 			}
 			if bins[frame] == 0 || level > frames[index].power[bins[frame]] {
 				bins[frame] = byte(bin)
@@ -252,7 +279,7 @@ func (engine *Engine) searchSpeech(lib *library, start, now time.Time) evidence 
 			continue
 		}
 		origin := start.Add(-frameDuration(group.center))
-		if !support.strong() {
+		if !support.strong() || !support.precise(group.pairs) {
 			if len(group.pairs) > engine.speech.votes {
 				engine.speech = hit{id: group.id, origin: origin, votes: len(group.pairs)}
 			}
@@ -262,7 +289,7 @@ func (engine *Engine) searchSpeech(lib *library, start, now time.Time) evidence 
 		prior := bits.Len64(support.distinct &^ (1 << (last - 1)))
 		candidate := hit{
 			id: group.id, votes: len(group.pairs), origin: origin, verified: true, pairs: group.pairs,
-			tentative: !support.clearPeaks(len(group.pairs)),
+			tentative: support.isolated < dispatchIsolatedPeaks || !support.clearPeaks(len(group.pairs)),
 			prior:     origin.Add(frameDuration(prior)), last: origin.Add(frameDuration(last)),
 		}
 		if now.Sub(candidate.last) <= recentLimit && now.Sub(candidate.prior) <= priorLimit {

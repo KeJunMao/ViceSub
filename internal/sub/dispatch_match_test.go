@@ -72,6 +72,55 @@ func TestDispatchPeakSupport(t *testing.T) {
 	}
 }
 
+func TestDispatchTemporalContrast(t *testing.T) {
+	start := time.Unix(100, 0)
+	frames := make([]spectrumFrame, 28)
+	lib := library{kind: Police, peaks: make([]byte, 128), peakOffsets: []uint32{0, 0, 12}}
+	for frame := 2; frame <= 24; frame += 2 {
+		bin := 30 + frame
+		lib.peaks = append(lib.peaks, byte(bin), byte(frame))
+		frames[frame].power[bin] = 8
+		frames[frame+1].power[bin+2] = 7.9
+	}
+	engine := Engine{audio: analyzer{frames: frames}}
+	now := start.Add(frameDuration(len(frames)))
+	candidate := hit{id: 1, origin: start, last: now, prior: now.Add(-frameDuration(2)), votes: 12, compact: true}
+	result := evidence{best: candidate}
+	engine.verifyDispatch(&lib, start, &result)
+	if !result.best.tentative {
+		t.Fatal("a moving tone bypassed confirmation with twelve matching pairs")
+	}
+	var state lock
+	if err := state.advance(&lib, result, now, 0); err != nil || state.pending.id != 1 || state.Track != nil {
+		t.Fatal("a single window of harmonics started a dispatch", err)
+	}
+	for frame := 2; frame <= 24; frame += 2 {
+		frames[frame+1] = spectrumFrame{}
+	}
+	result = evidence{best: candidate}
+	engine.verifyDispatch(&lib, start, &result)
+	if result.best.tentative || !result.best.verified {
+		t.Fatal("clearly separated peaks should still take the fast path")
+	}
+	support := peakSupport{matched: 10, isolated: 6}
+	pairs := []vote{{mark: mark{hash: 30 << 12}}, {mark: mark{hash: 55 << 12}}}
+	if support.precise(pairs) {
+		t.Fatal("a narrow group of weak peaks passed verification")
+	}
+	pairs[1].hash = 140 << 12
+	if !support.precise(pairs) {
+		t.Fatal("lost a short match spread across the speech band")
+	}
+	support = peakSupport{available: 20, matched: 14, isolated: 8, dominant: 14}
+	if support.clearPeaks(seedVotes) {
+		t.Fatal("too few exact pairs with sparse isolated peaks bypassed confirmation")
+	}
+	support.isolated = 12
+	if !support.clearPeaks(seedVotes) {
+		t.Fatal("a short match with clear reference peaks should not need another window")
+	}
+}
+
 func TestDispatchTurn(t *testing.T) {
 	start := time.Unix(100, 0)
 	current := Play{Track: &Track{ID: 9, Duration: 2}, Start: start}
