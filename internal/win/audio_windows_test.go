@@ -7,12 +7,48 @@ import (
 	"errors"
 	"math"
 	"os"
+	"slices"
 	"testing"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+func TestStereoDownsampling(t *testing.T) {
+	const frames = 1003
+	stereo := make([]int16, 2*frames)
+	for frame := range frames {
+		left := int16(30000 * math.Sin(.034*float64(frame)))
+		stereo[frame*2] = left
+		stereo[frame*2+1] = left
+		if frame >= 500 {
+			stereo[frame*2+1] = -left
+		}
+	}
+	mid, side := downsampler().stereo(stereo, frames)
+	if len(mid) != frames/4 || len(side) != len(mid) || cap(mid) != len(mid) {
+		t.Fatal("inconsistent channel lengths")
+	}
+	if slices.Max(side[:125]) != 0 || slices.Min(side[:125]) != 0 || slices.Max(mid[:125]) < .8 ||
+		slices.Max(mid[141:]) != 0 || slices.Min(mid[141:]) != 0 || slices.Max(side[141:]) < .8 {
+		t.Fatal("in-phase and anti-phase signals leaked across channels")
+	}
+	filter := downsampler()
+	var joinedMid, joinedSide []float64
+	for first := 0; first < frames; first += 79 {
+		end := min(first+79, frames)
+		center, difference := filter.stereo(stereo[first*2:end*2], end-first)
+		joinedMid, joinedSide = append(joinedMid, center...), append(joinedSide, difference...)
+	}
+	if !slices.Equal(mid, joinedMid) || !slices.Equal(side, joinedSide) {
+		t.Fatal("packet boundaries changed stereo timing")
+	}
+	center, difference := filter.stereo(nil, 160)
+	if center[len(center)-1] != 0 || difference[len(difference)-1] != 0 {
+		t.Fatal("a silent packet retained previous audio")
+	}
+}
 
 func TestActivationCancellation(t *testing.T) {
 	released := 0

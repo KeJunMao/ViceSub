@@ -10,10 +10,10 @@ import (
 )
 
 type hit struct {
-	id, votes           int
-	origin, prior, last time.Time
-	pairs               []vote
-	compact, verified   bool
+	id, votes                    int
+	origin, prior, last          time.Time
+	pairs                        []vote
+	compact, verified, tentative bool
 }
 
 type evidence struct {
@@ -28,18 +28,20 @@ type lock struct {
 }
 
 type Engine struct {
-	libs             []*library
-	locks            [Count]lock
-	buckets          []byte
-	seeds            [1 << 12]int
-	groups           []alignment
-	main             spectrumCache
-	probe            spectrumCache
-	audio            analyzer
-	silent           time.Time
-	burst            time.Time
-	speech           hit
-	previousDispatch Play
+	libs       []*library
+	locks      [Count]lock
+	buckets    []byte
+	seeds      [1 << 12]int
+	groups     []alignment
+	main       spectrumCache
+	probe      spectrumCache
+	stereo     stereoProbe
+	audio      analyzer
+	silent     time.Time
+	mainSilent time.Time
+	burst      time.Time
+	speech     hit
+	dispatch   Play
 }
 
 const (
@@ -88,10 +90,12 @@ func (engine *Engine) Reset() {
 	engine.locks = [Count]lock{}
 	engine.main.reset()
 	engine.probe.reset()
+	engine.stereo.last = time.Time{}
 	engine.silent = time.Time{}
+	engine.mainSilent = time.Time{}
 	engine.burst = time.Time{}
 	engine.speech = hit{}
-	engine.previousDispatch = Play{}
+	engine.dispatch = Play{}
 }
 
 func (candidate hit) follows(current Play) bool {
@@ -384,13 +388,14 @@ func (engine *Engine) seed(id, center int) {
 	*slot = index + 1
 }
 
-func (group *alignment) add(query mark, offset int) {
+func (group *alignment) add(query mark, offset int) bool {
 	for _, pair := range group.pairs {
 		if pair.hash == query.hash {
-			return
+			return false
 		}
 	}
 	group.pairs = append(group.pairs, vote{query, offset})
+	return true
 }
 
 func (group *alignment) refine(lib *library, marks []mark) {
@@ -469,6 +474,10 @@ func (engine *Engine) match(lib *library, start, now time.Time, results *[Count]
 	if len(marks) < seedVotes {
 		return
 	}
+	if lib.kind == Police && engine.trackingDispatch(now) {
+		engine.followDispatch(lib, start, now, &results[Police])
+		return
+	}
 	firstGroup := len(engine.groups)
 	engine.findAlignments(lib, marks, now.Sub(start))
 	engine.seedPending(lib.kind, start, now)
@@ -489,8 +498,8 @@ func (engine *Engine) match(lib *library, start, now time.Time, results *[Count]
 		}
 		kind := lib.channel(group.id)
 		candidate := score(kind, group.id, group.pairs, start, now)
-		if kind == Police && candidate.follows(engine.previousDispatch) {
-			continue
+		if kind == Police {
+			candidate = engine.dispatchCandidate(candidate)
 		}
 		results[kind].consider(candidate, engine.locks[kind].Play)
 	}
@@ -665,9 +674,10 @@ func (engine *Engine) recoverDispatch(lib *library, start, now time.Time, result
 			continue
 		}
 		group.refine(lib, analysis.extra)
-		recovered.consider(score(Police, group.id, group.pairs, start, now), Play{})
+		candidate := score(Police, group.id, group.pairs, start, now)
+		recovered.consider(engine.dispatchCandidate(candidate), Play{})
 	}
-	if recovered.best.compact && !recovered.best.follows(engine.previousDispatch) {
+	if recovered.best.compact {
 		result.consider(recovered.best, engine.locks[Police].Play)
 		result.consider(recovered.runner, engine.locks[Police].Play)
 	}
@@ -695,48 +705,78 @@ func (engine *Engine) filterChannels(matches *[Count]evidence, start time.Time) 
 }
 
 func (engine *Engine) Step(pcm []float64, now time.Time, styles Styles) (Plays, error) {
-	var plays Plays
+	return engine.StepStereo(pcm, nil, now, styles)
+}
+
+func audible(pcm []float64) bool {
 	energy := 0.0
 	tail := pcm[max(0, len(pcm)-Rate/5):]
 	for _, sample := range tail {
 		energy += sample * sample
 	}
-	if len(pcm) < window || energy < float64(len(tail))*3.16228e-7 {
+	return len(tail) != 0 && energy >= float64(len(tail))*3.16228e-7
+}
+
+func (engine *Engine) StepStereo(pcm, side []float64, now time.Time, styles Styles) (Plays, error) {
+	var plays Plays
+	if len(side) != len(pcm) {
+		side = nil
+	}
+	mainAudible := audible(pcm)
+	if len(pcm) < window || !mainAudible && !audible(side) {
 		engine.Reset()
-		engine.silent = now
+		engine.silent, engine.mainSilent = now, now
 		return plays, nil
 	}
-	engine.detectBurst(pcm, now, styles[Police].Enabled)
-	if since := now.Sub(engine.silent); !engine.silent.IsZero() && since < time.Duration(len(pcm))*time.Second/Rate {
-		available := int(max(0, since) * Rate / time.Second)
-		pcm = pcm[len(pcm)-available:]
+	engine.detectBurst(pcm, now, mainAudible && styles[Police].Enabled)
+	mid := pcm
+	if !mainAudible {
+		engine.main.reset()
+		engine.probe.reset()
+		engine.mainSilent = now
+		engine.speech, engine.dispatch = hit{}, Play{}
+		engine.locks[Police], engine.locks[NPC] = lock{}, lock{}
 	}
-	grid := engine.main.update(pcm, true)
+	if since := now.Sub(engine.mainSilent); !engine.mainSilent.IsZero() && since < time.Duration(len(pcm))*time.Second/Rate {
+		pcm = pcm[len(pcm)-int(max(0, since)*Rate/time.Second):]
+	}
+	var grid spectrumGrid
+	if mainAudible {
+		grid = engine.main.update(pcm, true)
+	}
 	start := now.Add(-time.Duration(len(pcm)-grid.skip) * time.Second / Rate)
 	engine.audio.landmarks(grid.frames, false)
 	engine.groups = engine.groups[:0]
 	var matches [Count]evidence
 	var police *library
 	for _, lib := range engine.libs {
-		if !needsLibrary(lib.kind, styles) {
+		if !mainAudible || !needsLibrary(lib.kind, styles) {
 			continue
 		}
 		engine.match(lib, start, now, &matches)
+		engine.followPrograms(lib, start, now, &matches)
 		if lib.kind == Police {
 			police = lib
 		}
 	}
-	if police != nil {
+	tracking := engine.trackingDispatch(now)
+	if police != nil && !tracking {
 		engine.refineDispatch(police, start, now, &matches[Police])
 	}
 	engine.filterChannels(&matches, start)
 	matches[Podcast].resolveIntro(start, now)
 	matches[Police].requireConfirmation = matches[Police].best.overlapsSpeech(matches[NPC].best)
-	engine.probeDispatch(pcm, now, &matches[Police])
+	if police != nil && !tracking {
+		engine.probeDispatch(pcm, now, &matches[Police])
+	}
+	if since := now.Sub(engine.silent); !engine.silent.IsZero() && since < time.Duration(len(side))*time.Second/Rate {
+		available := int(max(0, since) * Rate / time.Second)
+		mid, side = mid[len(mid)-available:], side[len(side)-available:]
+	}
+	engine.probeStereo(mid, side, start, now, styles, &matches)
 	if police == nil || matches[Police].discovery().id != 0 {
 		engine.speech = hit{}
 	}
-	previous := engine.locks[Police].Play
 	for _, lib := range engine.libs {
 		for _, kind := range []Kind{lib.kind, Podcast} {
 			if kind == Podcast && lib.kind != Radio {
@@ -758,9 +798,9 @@ func (engine *Engine) Step(pcm []float64, now time.Time, styles Styles) (Plays, 
 		engine.locks[Police] = lock{}
 	}
 	if police == nil {
-		engine.previousDispatch = Play{}
-	} else if previous.Track != nil && plays[Police].Track != nil && previous.Track != plays[Police].Track {
-		engine.previousDispatch = previous
+		engine.dispatch = Play{}
+	} else if plays[Police].Track != nil {
+		engine.dispatch = plays[Police]
 	}
 	if plays[Radio].Track != nil && plays[Podcast].Track != nil {
 		older, newer := Radio, Podcast
@@ -819,7 +859,7 @@ func (state *lock) advance(lib *library, result evidence, now time.Time, offset 
 			early = candidate.compact && candidate.votes >= 12 && candidate.votes >= 2*result.runner.votes
 		}
 	}
-	if continuous || result.requireConfirmation || candidate.votes < 16 && !early {
+	if continuous || candidate.tentative || result.requireConfirmation || candidate.votes < 16 && !early {
 		if state.pending.id != candidate.id || state.pending.origin.Sub(candidate.origin).Abs() > 100*time.Millisecond {
 			candidate.pairs = nil
 			state.pending = candidate

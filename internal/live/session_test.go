@@ -49,6 +49,50 @@ func TestAudioMonitor(t *testing.T) {
 	monitor.observe(win.Packet{Time: start.Add(14 * time.Second), PCM: []float64{0, 0}})
 	expect(14*time.Second, Silent)
 	expect(17*time.Second, stalled)
+	monitor.observe(win.Packet{Time: start.Add(18 * time.Second), PCM: []float64{0}, Side: []float64{.03}})
+	expect(18*time.Second, Receiving)
+}
+
+func TestPausedSessionFollowsProcess(t *testing.T) {
+	path, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, path, "-test.run=^TestSessionChild$")
+	child.Env = append(os.Environ(), "VICESUB_CHILD=1")
+	child.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	input, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := uint32(child.Process.Pid)
+	options := Options{Target: win.Process{Name: filepath.Base(path), ID: pid}, Paused: true}
+	events := make(chan Status, 4)
+	go Run(ctx, nil, options, nil, func(status Status) { events <- status })
+	expect := func(id uint32) {
+		t.Helper()
+		select {
+		case event := <-events:
+			if event.PID != id || event.Plays != (sub.Plays{}) || event.Dispatch.Active() || event.Audio != Connecting {
+				t.Fatal(event)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	expect(pid)
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	expect(0)
 }
 
 func TestReconnect(t *testing.T) {

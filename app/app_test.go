@@ -187,7 +187,7 @@ func TestOverlay(t *testing.T) {
 			{Start: 3, End: 30, Chinese: "循着灯光回家", Source: "Follow the lights home"},
 			{Start: 30, End: 40, Chinese: "黎明之前", Source: "Before the dawn"},
 		}}
-		var dispatch sub.DispatchLog
+		var dispatch sub.DispatchQueue
 		for index, line := range []string{"附近有巡逻车吗？", "调度中心，收到。", "我们正在前往市中心的路上。"} {
 			report := voice(line)
 			report.Track.Role = demoDispatch[index].Role
@@ -205,8 +205,10 @@ func TestOverlay(t *testing.T) {
 	panel := app.Surface("id:hud")
 	panel.Find("label:你正在收听罪城电台。")
 	panel.Find("label:/Follow the lights home/")
-	panel.Find("label:/调度中心：附近有巡逻车吗/")
-	panel.Find("label:/警员：调度中心，收到/")
+	panel.Find("label:/嘿，你也要去市中心吗/")
+	if panel.Exists("label:/附近有巡逻车吗|调度中心，收到/") {
+		t.Fatal("previous dispatch still on screen")
+	}
 	panel.Find("label:/空中调度：我们正在前往市中心/")
 	showRole := func(show bool) {
 		app.Post(func() {
@@ -217,12 +219,12 @@ func TestOverlay(t *testing.T) {
 		app.Advance(100 * time.Millisecond)
 	}
 	showRole(false)
-	panel.Find("label:/附近有巡逻车吗/")
+	panel.Find("label:/我们正在前往市中心/")
 	if panel.Exists("label:/调度中心：|警员：|空中调度：/") {
 		t.Fatal("hidden roles remained on existing reports")
 	}
 	showRole(true)
-	panel.Find("label:/调度中心：附近有巡逻车吗/")
+	panel.Find("label:/空中调度：我们正在前往市中心/")
 	if !panel.Config().NoActivate || !panel.Config().Transparent || panel.Config().PointerEvents != core.WindowPointerNone {
 		t.Fatal(panel.Config())
 	}
@@ -274,11 +276,11 @@ func TestInterface(t *testing.T) {
 	app.Press("role:button 警用电台")
 	app.Find("label:/调度中心：附近有巡逻车吗/")
 	app.Press("role:button 原文")
-	app.Find("label:/Officer: Dispatch, copy that/")
+	app.Find("label:/Dispatch: Any units nearby/")
 	app.Press("role:button /^双语$/")
-	app.Find("label:/空中调度：目标正沿海岸向北行驶/")
-	app.Find("label:/Dispatch, copy that/")
-	app.Find("text:10 秒")
+	app.Find("label:/调度中心：附近有巡逻车吗/")
+	app.Find("label:/Any units nearby/")
+	app.Find("text:0 秒")
 	capture(app, "dispatch")
 	app.Press("role:button 资源库")
 	app.Type("id:source", "https://example.test/db")
@@ -362,6 +364,10 @@ func TestCanvas(t *testing.T) {
 	app.Find("id:channel-0")
 	app.Press("role:button 试播")
 	app.Advance(3700 * time.Millisecond)
+	app.Find("label:/警员：调度中心，收到/")
+	if app.Exists("label:/附近有巡逻车吗|目标正沿海岸/") {
+		t.Fatal("the demo displayed multiple dispatches at once")
+	}
 	app.Find("label:/夜幕降临/")
 	app.Find("label:/Follow the lights home/")
 	app.PressAt("id:preview", core.Point{X: stage.Width * .19, Y: stage.Height * .9})
@@ -495,7 +501,7 @@ func TestDispatchLabels(t *testing.T) {
 		colors[label.color] = true
 	}
 	style.Language, style.Color = "双语", "#C0FFEE"
-	card := sub.Card{Lines: [3]string{"收到：明白。\nCopy."}, Roles: [3]sub.DispatchRole{sub.Officer}, RowOpacity: [3]float64{1}, Opacity: 1}
+	card := sub.Card{Lines: [3]string{1: "收到：明白。\nCopy."}, Role: sub.Officer, Opacity: 1}
 	if got := captionLabel(sub.Police, style, card); got != "警员：收到：明白。\nCopy." {
 		t.Fatal(got)
 	}
@@ -526,7 +532,7 @@ func TestDispatchLabels(t *testing.T) {
 		t.Fatal("unexpected English role label")
 	}
 	style.ShowRole = false
-	if got := captionLabel(sub.Police, style, card); got != card.Lines[0] {
+	if got := captionLabel(sub.Police, style, card); got != card.Lines[1] {
 		t.Fatal(got)
 	}
 }
@@ -556,17 +562,17 @@ func TestDispatchSettings(t *testing.T) {
 	app.Find("label:/调度中心：附近有巡逻车吗/")
 	app.Press("role:button 重做")
 	app.Find("text:25 pt")
-	app.Find("text:10 秒")
-	app.Focus("role:adjustable 额外停留")
+	app.Find("text:0 秒")
+	app.Focus("role:adjustable 末句额外停留")
 	app.Key("right")
-	app.Find("text:11 秒")
+	app.Find("text:1 秒")
 	raw, _ := app.Storage().GetItem("studio")
 	var config preferences
 	config.Styles = sub.Defaults()
-	if err := json.Unmarshal([]byte(raw), &config); err != nil || config.Styles[sub.Police].ShowRole || config.Styles[sub.Police].ExtraSeconds != 11 || config.Styles[sub.Radio].ExtraSeconds != 0 {
+	if err := json.Unmarshal([]byte(raw), &config); err != nil || config.Styles[sub.Police].ShowRole || config.Styles[sub.Police].ExtraSeconds != 1 || config.Styles[sub.Radio].ExtraSeconds != 0 {
 		t.Fatal("police settings not saved independently", err, config.Styles)
 	}
 	app.Press("role:button 恢复默认")
-	app.Find("text:10 秒")
+	app.Find("text:0 秒")
 	app.Find("label:/调度中心：附近有巡逻车吗/")
 }

@@ -14,6 +14,44 @@ func (lib *library) referencePeaks(id int) []byte {
 	return lib.peaks[128+2*int(lib.peakOffsets[id]) : 128+2*int(lib.peakOffsets[id+1])]
 }
 
+func (engine *Engine) trackingDispatch(now time.Time) bool {
+	state := &engine.locks[Police]
+	return state.Track != nil && now.Sub(state.last) < recentLimit &&
+		now.Sub(state.Start)+alignmentTolerance < time.Duration(state.Track.Duration*float64(time.Second))
+}
+
+func (engine *Engine) followDispatch(lib *library, start, now time.Time, result *evidence) {
+	current := engine.locks[Police].Play
+	group := alignment{id: current.Track.ID, center: frameOffset(start.Sub(current.Start))}
+	group.refine(lib, engine.audio.marks)
+	if len(group.pairs) < dispatchVotes {
+		group.refine(lib, engine.audio.extra)
+	}
+	result.consider(score(Police, group.id, group.pairs, start, now), current)
+}
+
+func (engine *Engine) dispatchCandidate(candidate hit) hit {
+	current := engine.dispatch
+	if current.Track == nil || candidate.follows(current) {
+		return candidate
+	}
+	elapsed := candidate.origin.Sub(current.Start)
+	if elapsed <= alignmentTolerance {
+		return hit{}
+	}
+	end := current.Start.Add(time.Duration(current.Track.Duration * float64(time.Second)))
+	if candidate.origin.Add(alignmentTolerance).Before(end) {
+		last := engine.locks[Police].last
+		if last.Sub(candidate.origin) > alignmentTolerance || candidate.last.Sub(last) < recentLimit {
+			return hit{}
+		}
+		if candidate.votes < 12 || candidate.origin.Sub(last) < recentLimit || candidate.prior.Before(end) {
+			candidate.tentative = true
+		}
+	}
+	return candidate
+}
+
 func (engine *Engine) verifyDispatch(lib *library, start time.Time, result *evidence) {
 	candidate := result.discovery()
 	if candidate.verified || !candidate.compact || candidate.votes >= 12 || candidate.follows(engine.locks[Police].Play) {
@@ -25,21 +63,11 @@ func (engine *Engine) verifyDispatch(lib *library, start time.Time, result *evid
 		result.best = hit{}
 	} else {
 		result.best.verified = support.strong()
+		result.best.tentative = candidate.tentative || !support.clearPeaks(candidate.votes)
 	}
 }
 
 func (engine *Engine) refineDispatch(lib *library, start, now time.Time, result *evidence) {
-	current := engine.locks[Police].Play
-	next := result.runner
-	if result.best.follows(current) && next.votes >= dispatchVotes && next.origin.After(current.Start.Add(alignmentTolerance)) {
-		support := comparePeaks(lib.referencePeaks(next.id), engine.audio.frames, frameOffset(start.Sub(next.origin)))
-		center := frameOffset(start.Sub(current.Start))
-		required := max(dispatchVotes, (len(next.pairs)*3+3)/4)
-		if support.strong() && next.independent(lib, current.Track.ID, center, required) {
-			next.verified = true
-			result.best, result.runner = next, hit{}
-		}
-	}
 	if result.discovery().id == 0 && result.continuation.votes < 5 {
 		engine.recoverDispatch(lib, start, now, result)
 	}
@@ -66,8 +94,22 @@ func (frame *spectrumFrame) prominent(bin int) bool {
 }
 
 type peakSupport struct {
-	matched, available, local int
-	distinct, transient       uint64
+	matched, available, local, dominant int
+	distinct, transient                 uint64
+}
+
+func (support peakSupport) clearPeaks(votes int) bool {
+	transients := bits.OnesCount64(support.transient)
+	if support.local*5 >= support.matched*4 {
+		if transients >= 8 && support.matched*6 >= support.available*5 {
+			return true
+		}
+		if votes >= 2*seedVotes && support.matched*3 >= support.available*2 && support.dominant*10 >= support.matched*7 {
+			return true
+		}
+	}
+	return support.dominant*10 >= support.matched*9 ||
+		support.dominant*5 >= support.matched*4 && transients >= 6
 }
 
 func (support peakSupport) consistent() bool {
@@ -102,6 +144,9 @@ func comparePeaks(reference []byte, frames []spectrumFrame, offset int) peakSupp
 			support.matched++
 			support.distinct |= 1 << frame
 			level := frames[index].power[bin]
+			if level >= slices.Max(frames[index].power[max(0, bin-8):bin+9]) {
+				support.dominant++
+			}
 			if index > 0 && index+1 < len(frames) && level >= frames[index-1].power[bin] && level >= frames[index+1].power[bin] {
 				support.local++
 			}
@@ -188,6 +233,7 @@ func (engine *Engine) searchSpeech(lib *library, start, now time.Time) evidence 
 	analysis.marks, analysis.extra = pairPeaks(analysis.marks[:0], analysis.extra[:0], analysis.points, 24, 16)
 	first := len(engine.groups)
 	engine.seedDispatch(lib)
+	engine.seedPending(Police, start, now)
 	if engine.speech.id != 0 && now.Sub(engine.speech.origin) < frameDuration(PolicePeakFrames) {
 		engine.seed(engine.speech.id, frameOffset(start.Sub(engine.speech.origin)))
 	} else {
@@ -216,13 +262,11 @@ func (engine *Engine) searchSpeech(lib *library, start, now time.Time) evidence 
 		prior := bits.Len64(support.distinct &^ (1 << (last - 1)))
 		candidate := hit{
 			id: group.id, votes: len(group.pairs), origin: origin, verified: true, pairs: group.pairs,
-			prior: origin.Add(frameDuration(prior)), last: origin.Add(frameDuration(last)),
-		}
-		if candidate.follows(engine.previousDispatch) {
-			continue
+			tentative: !support.clearPeaks(len(group.pairs)),
+			prior:     origin.Add(frameDuration(prior)), last: origin.Add(frameDuration(last)),
 		}
 		if now.Sub(candidate.last) <= recentLimit && now.Sub(candidate.prior) <= priorLimit {
-			found.consider(candidate, engine.locks[Police].Play)
+			found.consider(engine.dispatchCandidate(candidate), engine.locks[Police].Play)
 		}
 	}
 	return found

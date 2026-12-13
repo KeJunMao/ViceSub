@@ -19,12 +19,8 @@ func sample(kind sub.Kind, language string) sub.Card {
 			result.Lines[index] = demoTracks[kind].Track.Cues[index].Text(language)
 		}
 	case sub.Police:
-		for index := range result.Lines {
-			track := &demoDispatch[index]
-			result.Lines[index] = track.Cues[0].Text(language)
-			result.Roles[index] = track.Role
-		}
-		result.RowOpacity = [3]float64{1, 1, 1}
+		result.Lines[1] = demoDispatch[0].Cues[0].Text(language)
+		result.Role = demoDispatch[0].Role
 	default:
 		result.Lines[1] = demoTracks[kind].Track.Cues[0].Text(language)
 	}
@@ -206,7 +202,7 @@ func (studio *studio) inspector(cx *core.Scope) core.Node {
 		studio.slider("字号", " pt", 14, 48, 1, func(style *sub.Style) *int { return &style.Size }),
 		studio.divider(), studio.placement(), timing,
 		when(func() bool { return studio.kind.Get() == sub.Police }, func() core.Node {
-			return studio.slider("额外停留", " 秒", 0, 20, 1, func(style *sub.Style) *int { return &style.ExtraSeconds })
+			return studio.slider("末句额外停留", " 秒", 0, 20, 1, func(style *sub.Style) *int { return &style.ExtraSeconds })
 		}), studio.divider(), row(text("自动保存", 12, studio.muted), gap(), reset))
 	controls.StyleFunc = func() core.Style {
 		spacing := core.Points(16)

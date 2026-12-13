@@ -72,6 +72,45 @@ func TestDispatchPeakSupport(t *testing.T) {
 	}
 }
 
+func TestDispatchTurn(t *testing.T) {
+	start := time.Unix(100, 0)
+	current := Play{Track: &Track{ID: 9, Duration: 2}, Start: start}
+	engine := Engine{dispatch: current}
+	engine.locks[Police] = lock{Play: current, last: start.Add(time.Second)}
+	if !engine.trackingDispatch(start.Add(1200*time.Millisecond)) || engine.trackingDispatch(start.Add(1450*time.Millisecond)) {
+		t.Fatal("only fresh evidence should suppress discovery")
+	}
+	next := hit{id: 10, votes: 20, last: start.Add(1600 * time.Millisecond)}
+	for _, offset := range []time.Duration{-time.Second, 0, 150 * time.Millisecond, 700 * time.Millisecond} {
+		next.origin = start.Add(offset)
+		if engine.dispatchCandidate(next).id != 0 {
+			t.Fatal("accepted out-of-order or competing speech", offset)
+		}
+	}
+	next.origin = start.Add(1050 * time.Millisecond)
+	if candidate := engine.dispatchCandidate(next); candidate.id != 10 || !candidate.tentative {
+		t.Fatal("interrupted dispatch must be confirmed by fresh audio")
+	}
+	next.origin = start.Add(1850 * time.Millisecond)
+	next.prior, next.last = start.Add(2100*time.Millisecond), start.Add(2200*time.Millisecond)
+	if candidate := engine.dispatchCandidate(next); candidate.id != 10 || candidate.tentative {
+		t.Fatal("natural handoff delayed")
+	}
+	next.origin = start.Add(1450 * time.Millisecond)
+	if candidate := engine.dispatchCandidate(next); candidate.id != 10 || candidate.tentative {
+		t.Fatal("an early cutoff with strong evidence past the previous end was lost")
+	}
+	engine.locks[Police].Play = Play{}
+	next.origin = start.Add(-time.Second)
+	if engine.dispatchCandidate(next).id != 0 {
+		t.Fatal("releasing the lock permitted a backwards jump")
+	}
+	engine.Reset()
+	if engine.dispatchCandidate(next).id != 10 {
+		t.Fatal("reset retained the previous turn")
+	}
+}
+
 func TestDispatchDelayedEvidence(t *testing.T) {
 	frames := make([]spectrumFrame, 33)
 	lib := &library{kind: Police, bits: 10, cap: 4, offsets: make([]uint32, 64<<12), packed: make([]byte, 128)}

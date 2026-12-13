@@ -25,6 +25,7 @@ const (
 	processes
 	diagnostics
 	updateDetails
+	recapPage
 	welcome
 	language
 	prepare
@@ -62,6 +63,9 @@ type application struct {
 	paused            *core.Signal[bool]
 	task              *core.Signal[resourceTask]
 	status            *core.Signal[live.Status]
+	recap             sub.Recap
+	recapSize         *core.Signal[int]
+	recapPID          uint32
 	plan              *core.Signal[*setup.Plan]
 	notice, saveError *core.Signal[string]
 	stopSave          func() bool
@@ -122,10 +126,12 @@ func newApplication(cx *core.Scope, detect bool) *application {
 		scene:   core.NewSignal(cx, 0), custom: core.NewSignal(cx, ""), screenshot: core.NewSignal(cx, core.Size{}), grid: core.NewSignal(cx, false),
 		history: core.NewHistory(cx, config.subtitleSettings, core.HistoryOptions{Merge: 350 * time.Millisecond}),
 		paused:  core.NewSignal(cx, false), task: core.NewSignal(cx, idle), status: core.NewSignal(cx, live.Status{Message: "正在检查资源"}),
-		plan: core.NewSignal(cx, &setup.Plan{Root: config.destination(defaultRoot)}), notice: core.NewSignal(cx, ""), progress: core.NewSignal(cx, 0.0),
+		recapSize: core.NewSignal(cx, 0),
+		plan:      core.NewSignal(cx, &setup.Plan{Root: config.destination(defaultRoot)}), notice: core.NewSignal(cx, ""), progress: core.NewSignal(cx, 0.0),
 		saveError: core.NewSignal(cx, ""), imports: make(map[string]string), latest: setup.Latest, measure: setup.MeasureSpeed, defaultRoot: defaultRoot,
 	}
 	cx.Cleanup(func() {
+		app.recap.Reset()
 		if app.savePending {
 			app.save()
 		}
@@ -357,11 +363,20 @@ func (app *application) listen(plan setup.Plan) {
 		live.Run(ctx, dirs, options, changes, func(status live.Status) {
 			app.cx.Post(func() {
 				if generation == app.generation {
-					app.status.Set(status)
+					app.receive(status)
 				}
 			})
 		})
 	}()
+}
+
+func (app *application) receive(status live.Status) {
+	if !status.Failure && status.PID != app.recapPID {
+		app.recapPID = status.PID
+		app.recap.Reset()
+		app.recapSize.Set(0)
+	}
+	app.status.Set(status)
 }
 
 func (app *application) chooseZIP() {

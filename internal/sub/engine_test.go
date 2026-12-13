@@ -746,9 +746,8 @@ func TestPoliceSequence(t *testing.T) {
 		pcm = append(pcm, clip...)
 	}
 	first := map[int]int{}
-	var dispatch DispatchLog
-	var tripleSince time.Time
-	var longestTriple time.Duration
+	var dispatch DispatchQueue
+	var visible []int
 	for length := Rate / 3; length <= len(pcm); length += int(engine.AnalysisInterval(Defaults()) * Rate / time.Second) {
 		stamp := time.Unix(100, 0).Add(time.Duration(length) * time.Second / Rate)
 		plays, err := engine.Step(pcm[max(0, length-Buffer):length], stamp, Defaults())
@@ -757,13 +756,14 @@ func TestPoliceSequence(t *testing.T) {
 		}
 		track := plays[Police].Track
 		dispatch.Update(plays[Police], stamp, Defaults()[Police])
-		if card := dispatch.View(stamp, Defaults()[Police]); card.RowOpacity[2] > 0 {
-			if tripleSince.IsZero() {
-				tripleSince = stamp
+		if card := dispatch.View(stamp, Defaults()[Police]); card.Opacity > 0 {
+			current := dispatch.entries[0].play.Track
+			if card.Lines != [3]string{1: current.Cues[0].Text("简中")} || card.Role != current.Role {
+				t.Fatalf("wrong active dispatch %d: %v", current.ID, card)
 			}
-			longestTriple = max(longestTriple, stamp.Sub(tripleSince))
-		} else {
-			tripleSince = time.Time{}
+			if len(visible) == 0 || visible[len(visible)-1] != current.ID {
+				visible = append(visible, current.ID)
+			}
 		}
 		if track != nil && first[track.ID] == 0 {
 			if _, exists := starts[track.ID]; !exists {
@@ -772,9 +772,8 @@ func TestPoliceSequence(t *testing.T) {
 			first[track.ID] = length
 		}
 	}
-	t.Log("longest interval with three visible reports", longestTriple)
-	if longestTriple < 3*time.Second {
-		t.Error("three consecutive reports did not stay visible together")
+	if !slices.Equal(visible, ids) {
+		t.Errorf("visible reports %v, expected %v", visible, ids)
 	}
 	total := 0
 	for _, id := range ids {

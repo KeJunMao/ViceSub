@@ -54,16 +54,16 @@ func (studio *studio) cards(styles sub.Styles) sub.Cards {
 	}
 	now := time.Time{}.Add(elapsed)
 	cards := demoTracks.View(now, styles)
-	var log sub.DispatchLog
+	var queue sub.DispatchQueue
 	for index := range demoDispatch {
 		start := time.Time{}.Add(time.Duration(1+index*2) * time.Second)
 		confirmed := start.Add(-time.Second)
 		if now.Before(confirmed) {
 			break
 		}
-		log.Update(sub.Play{Track: &demoDispatch[index], Start: start}, confirmed, styles[sub.Police])
+		queue.Update(sub.Play{Track: &demoDispatch[index], Start: start}, confirmed, styles[sub.Police])
 	}
-	cards[sub.Police] = log.View(now, styles[sub.Police])
+	cards[sub.Police] = queue.View(now, styles[sub.Police])
 	return cards
 }
 

@@ -38,7 +38,7 @@ func Defaults() Styles {
 		Podcast: {Enabled: true, Language: "简中", Size: 26, Color: "#FFFFFF", Left: 50, Top: 10},
 		Music:   {Enabled: true, Language: "双语", Size: 23, Color: "#FFFFFF", Left: 82, Top: 50},
 		NPC:     {Enabled: true, Language: "简中", Size: 26, Color: "#FFFFFF", Left: 50, Top: 91},
-		Police:  {Enabled: true, ShowRole: true, Language: "简中", Size: 21, Color: "#FFFFFF", Left: 16, Top: 14, ExtraSeconds: 10},
+		Police:  {Enabled: true, ShowRole: true, Language: "简中", Size: 21, Color: "#FFFFFF", Left: 16, Top: 14},
 	}
 }
 
@@ -78,9 +78,10 @@ type Plays [Count]Play
 
 type Card struct {
 	Lines          [3]string
-	Roles          [3]DispatchRole
+	Role           DispatchRole
 	Opacity, Shift float64
-	RowOpacity     [3]float64
+	play           Play
+	index          int
 }
 type Cards [Count]Card
 
@@ -124,6 +125,9 @@ func (plays Plays) View(now time.Time, styles Styles) Cards {
 		index := sort.Search(len(cues), func(index int) bool { return cues[index].Start > elapsed }) - 1
 		if Kind(kind) == Music {
 			cards[kind] = play.Track.lyrics(index, elapsed, style.Language)
+			if index >= 0 && cards[kind].Opacity > 0 {
+				cards[kind].play, cards[kind].index = play, index
+			}
 			continue
 		}
 		if index < 0 || elapsed >= cues[index].End {
@@ -139,7 +143,7 @@ func (plays Plays) View(now time.Time, styles Styles) Cards {
 		if index+1 < len(cues) && cues[index+1].Start <= cue.End+.04 {
 			leave = 1
 		}
-		card := Card{Opacity: min(1, enter, leave)}
+		card := Card{Opacity: min(1, enter, leave), play: play, index: index}
 		card.Lines[1] = cue.Text(style.Language)
 		cards[kind] = card
 	}

@@ -46,6 +46,11 @@ func (view view) dialog(id int, title string, height core.Points, render func(*c
 		switch id {
 		case resources:
 			header = view.libraryHeader(title)
+		case recapPage:
+			width = 748
+			header = row(view.title(title, 22), dynamic(func() string {
+				return fmt.Sprintf("本次游戏 · %d 条", view.recapSize.Get())
+			}, 13, view.muted), gap(), closeButton)
 		case updateDetails:
 			width = 506
 			header = view.updateHeader(closeButton)
@@ -176,6 +181,7 @@ func (view view) workspace(cx *core.Scope) core.Node {
 				box(core.Style{Height: core.Pt(14)}))
 		}),
 		view.dialog(resources, "资源库", 740, view.library),
+		view.dialog(recapPage, "概要", 650, view.recapPanel),
 		view.dialog(options, "设置", 640, view.preferences),
 		view.dialog(updateDetails, "发现新版本", 540, view.updateInfo),
 		view.dialog(diagnostics, "闪退与反馈", 600, view.feedback),
@@ -284,6 +290,8 @@ func (studio *studio) header() core.Node {
 		func() core.Node { return studio.tool("暂停识别", lucide.Pause(), toggle) })
 	assets := studio.button("资源库", studio.goTo(resources), icon(lucide.Database(), 17, studio.muted), strong("资源库", 14, studio.ink))
 	assets.Style.Background = 0
+	recap := studio.button("概要", studio.goTo(recapPage), icon(lucide.ScrollText(), 17, studio.muted), strong("概要", 14, studio.ink))
+	recap.Style.Background = 0
 	settings := studio.tool("设置", lucide.Settings(), studio.goTo(options))
 	settings.HintFunc = func() string {
 		if studio.hasUpdate() {
@@ -305,7 +313,7 @@ func (studio *studio) header() core.Node {
 		mark(36), studio.title("ViceSub", 21), box(core.Style{Width: core.Pt(10)}), status, pause, gap(),
 		when(studio.unreadCrash, func() core.Node {
 			return studio.link("查看闪退报告", nil, studio.goTo(diagnostics))
-		}), assets, box(core.Style{Width: core.Pt(1), Height: core.Pt(19), Background: studio.line}),
+		}), recap, assets, box(core.Style{Width: core.Pt(1), Height: core.Pt(19), Background: studio.line}),
 		settings)
 }
 

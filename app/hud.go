@@ -121,42 +121,6 @@ func captionPosition(kind sub.Kind, style sub.Style, screen float32) (float32, f
 	}
 }
 
-func paintDispatch(draw *core.Drawing, card sub.Card, style sub.Style, left, span, height, size float32) captionBox {
-	var blocks [3]captionBlock
-	var total float32
-	gap := size * .55
-	count := 0
-	for index, content := range card.Lines {
-		if content == "" {
-			break
-		}
-		label := dispatchLabel(card.Roles[index], style)
-		blocks[index] = wrapCaption(draw, label.prefix+content, span, size)
-		blocks[index].role = label
-		total += blocks[index].height + gap
-		count++
-	}
-	if count == 0 {
-		return captionBox{}
-	}
-	total -= gap
-	first := 0
-	for total > height*.95 && first < count-1 {
-		total -= blocks[first].height + gap
-		first++
-	}
-	top := height*float32(style.Top)/100 - size*.62
-	top = max(height*.02, min(top, height*.98-total))
-	rect := captionBox{left: left, top: top, height: total}
-	for index := first; index < count; index++ {
-		rect.width = max(rect.width, blocks[index].width)
-		opacity := float32(card.RowOpacity[index]) * (1 - .09*float32(count-1-index))
-		blocks[index].paint(draw, left, top, opacity, tint(style.Color))
-		top += blocks[index].height + gap
-	}
-	return rect
-}
-
 func paintCaption(draw *core.Drawing, bounds core.Size, kind sub.Kind, config sub.Style, card sub.Card, previewScale float32) captionBox {
 	if card.Opacity <= 0 {
 		return captionBox{}
@@ -167,15 +131,16 @@ func paintCaption(draw *core.Drawing, bounds core.Size, kind sub.Kind, config su
 	left, span, align := captionPosition(kind, config, width)
 	draw.SetTextAlign(align).SetTextBaseline(core.BaselineMiddle).SetLineJoin(core.JoinRound)
 	draw.SetTextRendering(core.TextRenderingGeometricPrecision)
-	if kind == sub.Police {
-		return paintDispatch(draw, card, config, left, span, height, size)
-	}
-	current := wrapCaption(draw, card.Lines[1], span, size)
+	current := wrapCaption(draw, captionLabel(kind, config, card), span, size)
 	top := height*float32(config.Top)/100 - current.height/2
 	opacity, color := float32(card.Opacity), tint(config.Color)
 	padding := height * .02
 	rect := captionBox{left: left - current.width/2, width: current.width, height: current.height}
-	if kind == sub.Music {
+	if kind == sub.Police {
+		current.role = dispatchLabel(card.Role, config)
+		rect.left = left
+		top = height*float32(config.Top)/100 - size*.62
+	} else if kind == sub.Music {
 		previous := wrapCaption(draw, card.Lines[0], span, size*.84)
 		next := wrapCaption(draw, card.Lines[2], span, size*.84)
 		gap := size * .38
@@ -198,13 +163,8 @@ func paintCaption(draw *core.Drawing, bounds core.Size, kind sub.Kind, config su
 }
 
 func captionLabel(kind sub.Kind, style sub.Style, card sub.Card) string {
-	if kind == sub.Police {
-		for index, text := range card.Lines {
-			if text != "" {
-				card.Lines[index] = dispatchLabel(card.Roles[index], style).prefix + text
-			}
-		}
-		return strings.TrimSpace(strings.Join(card.Lines[:], "\n"))
+	if kind == sub.Police && card.Lines[1] != "" {
+		return dispatchLabel(card.Role, style).prefix + card.Lines[1]
 	}
 	return card.Lines[1]
 }
@@ -259,6 +219,10 @@ func (app *application) overlay() {
 		now := time.Now()
 		next := status.Plays.View(now, config.Styles)
 		next[sub.Police] = status.Dispatch.View(now, config.Styles[sub.Police])
+		if status.PID != 0 && status.PID == app.recapPID && !app.paused.GetUntracked() {
+			app.recap.Observe(now, next)
+			app.recapSize.Set(app.recap.Len())
+		}
 		visible := status.Area.Width > 0 && !app.paused.GetUntracked() && next != (sub.Cards{})
 		if visible {
 			frame.Set(panelFrame(status.Area, app.cx.Env().Displays()))
@@ -282,7 +246,7 @@ func (app *application) overlay() {
 		} else if panel != nil && panel.Visible() {
 			panel.Hide()
 		}
-		if (status.Plays != (sub.Plays{}) || status.Dispatch != (sub.DispatchLog{})) && !app.paused.GetUntracked() {
+		if (status.Plays != (sub.Plays{}) || status.Dispatch.Active()) && !app.paused.GetUntracked() {
 			stop = app.cx.AfterFunc(time.Second/40, update)
 		}
 	}

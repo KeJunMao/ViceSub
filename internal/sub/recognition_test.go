@@ -174,6 +174,202 @@ func TestTrafficWithoutDispatch(t *testing.T) {
 	}
 }
 
+func TestBackgroundWithoutDispatch(t *testing.T) {
+	engine := originalEngine(t)
+	mixes := []struct {
+		seed                        uint64
+		program, voice, song, onset int
+		level                       float64
+	}{
+		{216, 0, 6084, 100, 3686, .289148},
+		{277, 289, 27572, 390, 3878, .239344},
+		{507, 0, 14063, 0, 3751, .099484},
+		{611, 613, 2530, 0, 141, .355014},
+		{1135, 1981, 0, 100, 0, .370805},
+		{1138, 1801, 1423, 0, 5820, .39249},
+		{1250, 61, 0, 0, 0, .341586},
+		{1590, 0, 0, 602, 0, .207291},
+		{1783, 1813, 26545, 602, 1557, .103183},
+		{2648, 2569, 25834, 0, 798, .165791},
+		{2671, 4621, 21094, 390, 3186, .381885},
+		{3434, 2965, 1581, 0, 2147, .249479},
+		{3452, 1849, 29389, 0, 570, .337115},
+		{3529, 4525, 19277, 224, 5804, .262918},
+		{251, 1117, 23385, 0, 3035, .069502},
+		{1026, 0, 1344, 750, 4336, .055536},
+		{1634, 217, 25755, 0, 5755, .051447},
+		{2186, 1441, 3161, 0, 5895, .076916},
+		{2723, 4285, 9007, 0, 3727, .322698},
+		{3169, 1057, 11930, 390, 3191, .323979},
+		{3504, 0, 19514, 510, 5647, .284926336652442},
+	}
+	var programs, voices, songs []int
+	for _, mix := range mixes {
+		programs = append(programs, mix.program)
+		voices = append(voices, mix.voice)
+		songs = append(songs, mix.song)
+	}
+	broadcast := synthClips(testLibrary(engine, Radio), programs, 0)
+	dialogue := synthClips(testLibrary(engine, NPC), voices, 0)
+	music := synthClips(testLibrary(engine, Music), songs, 800)
+	styles := Defaults()
+	for _, mix := range mixes {
+		engine.Reset()
+		stream := trafficNoise(Buffer, mix.seed)
+		for pos := range stream {
+			stream[pos] *= mix.level
+			if mix.voice != 0 && pos >= mix.onset {
+				stream[pos] += dialogue[mix.voice][pos-mix.onset]
+			}
+			if mix.program != 0 {
+				stream[pos] += broadcast[mix.program][pos]
+			}
+			if mix.song != 0 {
+				stream[pos] += music[mix.song][pos]
+			}
+		}
+		for end := Rate / 3; end < len(stream); end += int(engine.AnalysisInterval(styles) * Rate / time.Second) {
+			now := time.Unix(100, 0).Add(time.Duration(end) * time.Second / Rate)
+			plays, err := engine.Step(stream[:end], now, styles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report := plays[Police].Track; report != nil {
+				t.Errorf("background mix %d triggered %s %d at sample %d", mix.seed, report.Role, report.ID, end)
+				break
+			}
+		}
+	}
+}
+
+func TestProgramUnderUncaptionedSpeech(t *testing.T) {
+	engine := originalEngine(t)
+	radio, npc := testLibrary(engine, Radio), testLibrary(engine, NPC)
+	programs := synthClips(radio, []int{51, 700, 825}, 0)
+	voices := synthClips(npc, []int{86, 1148, 1489}, 0)
+	styles := Defaults()
+	for _, mix := range []struct {
+		program, voice int
+		gain, pan      float64
+	}{
+		{51, 86, 8, 0},
+		{700, 1148, 8, 0},
+		{825, 1489, 16, .6},
+		{825, 1489, 16, -.4},
+	} {
+		engine.Reset()
+		stream := mixedAudio(Buffer+2*Rate, .006, uint64(mix.voice))
+		side := make([]float64, len(stream))
+		for pos, sample := range programs[mix.program] {
+			stream[pos] += sample
+		}
+		for pos, sample := range voices[mix.voice] {
+			stream[pos+Rate] += mix.gain * sample
+			side[pos+Rate] = mix.pan * mix.gain * sample
+		}
+		var dialogue bool
+		for end := Rate / 3; end <= len(stream); end += int(engine.AnalysisInterval(styles) * Rate / time.Second) {
+			now := time.Unix(100, 0).Add(time.Duration(end) * time.Second / Rate)
+			start := max(0, end-Buffer)
+			plays, err := engine.StepStereo(stream[start:end], side[start:end], now, styles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cards := plays.View(now, styles)
+			if track := plays[NPC].Track; track != nil && end < Buffer {
+				if track.ID != mix.voice || len(track.Cues) != 0 || cards[NPC].Opacity != 0 {
+					t.Fatal("expected uncaptioned speech", track.ID)
+				}
+				dialogue = true
+			}
+			if end >= Rate && end <= Buffer {
+				play := plays[Radio]
+				if play.Track == nil || play.Track.ID != mix.program || cards[Radio].Opacity <= 0 || play.Start.Sub(time.Unix(100, 0)).Abs() > 80*time.Millisecond {
+					t.Fatalf("lost program %d during voice %d at %d, pan %.1f", mix.program, mix.voice, end, mix.pan)
+				}
+			}
+			if end >= Buffer+Rate*3/2 && plays[Radio].Track != nil {
+				t.Fatalf("stale broadcast during voice %d", mix.voice)
+			}
+			if plays[Police].Track != nil {
+				t.Fatal("speech masking a program triggered dispatch")
+			}
+		}
+		if !dialogue {
+			t.Fatal("missing uncaptioned speech", mix.voice)
+		}
+	}
+}
+
+func TestStereoPrograms(t *testing.T) {
+	engine := originalEngine(t)
+	styles := Defaults()
+	origin := time.Unix(100, 0)
+	radio := synthClips(testLibrary(engine, Radio), []int{51, 52, 1}, 0)
+	voice := synth(testLibrary(engine, NPC), 1489, 0)
+	music := synth(testLibrary(engine, Music), 510, 800)
+	report := synth(testLibrary(engine, Police), 761087, 0)
+	for _, sample := range []struct {
+		kind Kind
+		id   int
+		clip []float64
+	}{{Radio, 51, radio[51]}, {Podcast, 1, radio[1]}, {Music, 510, music}, {Police, 0, report}} {
+		engine.Reset()
+		mid := make([]float64, Buffer)
+		locked := false
+		for end := Rate / 3; end <= Buffer; end += int(engine.AnalysisInterval(styles) * Rate / time.Second) {
+			now := origin.Add(time.Duration(end) * time.Second / Rate)
+			plays, err := engine.StepStereo(mid[:end], sample.clip[:end], now, styles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for kind, play := range plays {
+				if play.Track != nil {
+					if Kind(kind) != sample.kind || play.Track.ID != sample.id {
+						t.Fatalf("side channel %s triggered %s %d", Names[sample.kind], Names[kind], play.Track.ID)
+					}
+					locked = true
+				}
+			}
+		}
+		if sample.id != 0 && !locked {
+			t.Fatal("did not acquire side-only program", Names[sample.kind])
+		}
+	}
+	engine.Reset()
+	mid := mixedAudio(2*Buffer+2*Rate, .008, 201)
+	side := make([]float64, len(mid))
+	for pos := range mid {
+		speech := voice[pos%Buffer] * 30
+		mid[pos] += speech
+		side[pos] = .65 * speech
+		if pos < 2*Buffer {
+			mid[pos] += radio[51+pos/Buffer][pos%Buffer]
+		}
+	}
+	for end := Rate / 3; end <= len(mid); end += int(engine.AnalysisInterval(styles) * Rate / time.Second) {
+		start := max(0, end-Buffer)
+		now := origin.Add(time.Duration(end) * time.Second / Rate)
+		plays, err := engine.StepStereo(mid[start:end], side[start:end], now, styles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		track := plays[Radio].Track
+		if end%Buffer >= Rate*3/2 {
+			if end >= 2*Buffer {
+				if track != nil {
+					t.Fatal("stopped radio survived under speech")
+				}
+			} else if track == nil || track.ID != 51+end/Buffer {
+				t.Fatalf("missed radio acquisition or station change under speech at sample %d", end)
+			}
+		}
+		if plays[Police].Track != nil {
+			t.Fatal("program search triggered a dispatch")
+		}
+	}
+}
+
 func TestNPCDoesNotTriggerDispatch(t *testing.T) {
 	engine := originalEngine(t)
 	ids := []int{13, 25, 32, 37, 40, 42, 47, 49, 53, 54, 55, 58, 61, 65, 71, 91}
@@ -341,7 +537,8 @@ func TestOverlappingDispatch(t *testing.T) {
 					stream[pos] += clips[second][pos-onset-mix.secondDelay]
 				}
 			}
-			var log DispatchLog
+			var log DispatchQueue
+			var confirmed Play
 			visible := false
 			for end := Rate / 3; end <= len(stream); end += int(engine.AnalysisInterval(styles) * Rate / time.Second) {
 				now := time.Unix(100, 0).Add(time.Duration(end) * time.Second / Rate)
@@ -362,10 +559,16 @@ func TestOverlappingDispatch(t *testing.T) {
 					}
 				}
 				card := cards[Police]
-				if card.Lines[2] != "" || card.Lines[1] != "" && (!dual || card.Lines[0] == card.Lines[1]) {
+				if card.Lines[2] != "" || card.Lines[0] != "" {
 					t.Fatalf("%s %d/%d duplicated a dispatch %v", mix.name, first, second, card.Lines)
 				}
-				visible = visible || together && (!dual || card.RowOpacity[1] > 0)
+				if report := plays[Police]; report.Track != nil {
+					if confirmed.Track != nil && confirmed.Track.ID != report.Track.ID && (mix.secondDelay == 0 || report.Start.Sub(confirmed.Start) <= alignmentTolerance) {
+						t.Fatalf("%s %d/%d switched from %d to a competing or earlier report %d", mix.name, first, second, confirmed.Track.ID, report.Track.ID)
+					}
+					confirmed = report
+				}
+				visible = visible || together
 			}
 			if !visible {
 				t.Errorf("%s %d/%d did not display the expected channels together", mix.name, first, second)

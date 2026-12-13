@@ -133,8 +133,8 @@ func connect(ctx context.Context, pid uint32) (*object, error) {
 }
 
 type converter struct {
-	taps, history [64]float64
-	pos           int
+	taps, mid, side [64]float64
+	pos             int
 }
 
 func downsampler() *converter {
@@ -146,30 +146,37 @@ func downsampler() *converter {
 	return filter
 }
 
-func (filter *converter) mono(data []int16, frames int) []float64 {
-	result := make([]float64, 0, frames/4+1)
+func (filter *converter) stereo(data []int16, frames int) ([]float64, []float64) {
+	count := (filter.pos&3 + frames) / 4
+	samples := make([]float64, 2*count)
+	mid, side := samples[:count:count], samples[count:]
+	out := 0
 	for frame := 0; frame < frames; frame++ {
-		var sample float64
+		var left, right float64
 		if data != nil {
-			sample = (float64(data[frame*2]) + float64(data[frame*2+1])) / 65536
+			left, right = float64(data[frame*2]), float64(data[frame*2+1])
 		}
-		filter.history[filter.pos] = sample
+		filter.mid[filter.pos] = (left + right) / 65536
+		filter.side[filter.pos] = (left - right) / 65536
 		filter.pos = (filter.pos + 1) & 63
 		if filter.pos&3 == 0 {
-			var value float64
+			var sum, difference float64
 			for index, tap := range filter.taps {
-				value += tap * filter.history[(filter.pos+index)&63]
+				pos := (filter.pos + index) & 63
+				sum += tap * filter.mid[pos]
+				difference += tap * filter.side[pos]
 			}
-			result = append(result, value)
+			mid[out], side[out] = sum, difference
+			out++
 		}
 	}
-	return result
+	return mid, side
 }
 
 type Packet struct {
-	Time time.Time
-	PCM  []float64
-	Gap  bool
+	Time      time.Time
+	PCM, Side []float64
+	Gap       bool
 }
 
 func Capture(ctx context.Context, pid uint32, output chan<- Packet) error {
@@ -231,7 +238,11 @@ func Capture(ctx context.Context, pid uint32, output chan<- Packet) error {
 			if flags&2 == 0 && ptr != nil {
 				samples = unsafe.Slice(ptr, int(frames)*2)
 			}
-			packet := Packet{time.Now(), filter.mono(samples, int(frames)), dropped || flags&1 != 0}
+			packet := Packet{Time: time.Now(), Gap: dropped || flags&1 != 0}
+			if packet.Gap {
+				filter = downsampler()
+			}
+			packet.PCM, packet.Side = filter.stereo(samples, int(frames))
 			if err = check("释放音频帧", capture.call(4, uintptr(frames))); err != nil {
 				return err
 			}

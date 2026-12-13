@@ -22,7 +22,7 @@ type Status struct {
 	Audio    AudioState
 	Area     win.Area
 	Plays    sub.Plays
-	Dispatch sub.DispatchLog
+	Dispatch sub.DispatchQueue
 	Failure  bool
 }
 
@@ -41,10 +41,12 @@ type audioMonitor struct {
 
 func (monitor *audioMonitor) observe(packet win.Packet) {
 	monitor.latest = packet.Time
-	for _, sample := range packet.PCM {
-		if sample > .0001 || sample < -.0001 {
-			monitor.sound = packet.Time
-			break
+	for _, channel := range [][]float64{packet.PCM, packet.Side} {
+		for _, sample := range channel {
+			if sample > .0001 || sample < -.0001 {
+				monitor.sound = packet.Time
+				return
+			}
 		}
 	}
 }
@@ -83,10 +85,12 @@ func Run(ctx context.Context, dirs map[string]string, options Options, changes <
 	var cancel context.CancelFunc
 	var monitor audioMonitor
 	var checkProcess, analyzed time.Time
-	var pcm []float64
+	var pcm, side []float64
 	reset := func() {
 		pcm = pcm[:0]
+		side = side[:0]
 		status.Plays = sub.Plays{}
+		status.Dispatch = sub.DispatchQueue{}
 		engine.Reset()
 	}
 	disconnect := func() {
@@ -99,7 +103,7 @@ func Run(ctx context.Context, dirs map[string]string, options Options, changes <
 		analyzed = time.Time{}
 		packets = nil
 		stopped = nil
-		status = Status{}
+		status = Status{PID: status.PID}
 	}
 	defer disconnect()
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -111,11 +115,14 @@ func Run(ctx context.Context, dirs map[string]string, options Options, changes <
 		case next := <-changes:
 			if next.Target != options.Target || next.Paused != options.Paused {
 				disconnect()
+				if next.Target != options.Target && (next.Target.Name != options.Target.Name || next.Target.ID != 0 && next.Target.ID != status.PID) {
+					status.PID = 0
+				}
 				checkProcess = time.Time{}
 			}
 			options = next
 			if !options.Styles[sub.Police].Enabled {
-				status.Dispatch = sub.DispatchLog{}
+				status.Dispatch = sub.DispatchQueue{}
 			}
 		case err := <-stopped:
 			disconnect()
@@ -127,45 +134,47 @@ func Run(ctx context.Context, dirs map[string]string, options Options, changes <
 			}
 			monitor.observe(packet)
 			pcm = append(pcm, packet.PCM...)
+			side = append(side, packet.Side...)
 			if len(pcm) > sub.Buffer {
 				pcm = pcm[len(pcm)-sub.Buffer:]
+				side = side[len(side)-sub.Buffer:]
 			}
 			if packet.Time.Sub(analyzed) < engine.AnalysisInterval(options.Styles) || len(pcm) < sub.Rate/3 {
 				continue
 			}
 			analyzed = packet.Time
-			status.Plays, err = engine.Step(pcm, packet.Time, options.Styles)
+			status.Plays, err = engine.StepStereo(pcm, side, packet.Time, options.Styles)
 			if err != nil {
 				send(Status{Message: err.Error(), Failure: true})
 				return
 			}
 			status.Dispatch.Update(status.Plays[sub.Police], time.Now(), options.Styles[sub.Police])
 		case now := <-ticker.C:
-			if options.Paused {
-				status.Message = "已暂停采集"
-			} else if !now.Before(checkProcess) {
+			if !now.Before(checkProcess) {
 				checkProcess = now.Add(600 * time.Millisecond)
 				all, listErr := win.Processes()
-				found := win.Find(all, options.Target)
-				if found.ID != status.PID {
-					disconnect()
-				}
-				switch {
-				case listErr != nil:
+				if listErr != nil {
 					status.Message = listErr.Error()
-				case found.ID == 0:
-					status.Message = "等待 " + options.Target.Name + " 启动"
-				case status.PID == 0:
-					status.PID = found.ID
-					monitor.started = now
-					packets, stopped, cancel = startCapture(ctx, found.ID)
+				} else {
+					found := win.Find(all, options.Target)
+					if found.ID != status.PID {
+						disconnect()
+						status.PID = found.ID
+					}
+					if found.ID == 0 {
+						status.Message = "等待 " + options.Target.Name + " 启动"
+					} else if !options.Paused && packets == nil {
+						monitor.started = now
+						packets, stopped, cancel = startCapture(ctx, found.ID)
+					}
 				}
 			}
-			if status.PID != 0 {
+			if options.Paused {
+				status.Message = "已暂停采集"
+			} else if packets != nil {
 				status.Area = win.Locate(status.PID, options.Background)
 				if now.Sub(monitor.latest) > 300*time.Millisecond {
 					reset()
-					status.Dispatch.Update(sub.Play{}, now, options.Styles[sub.Police])
 				}
 				status.Audio = monitor.state(now)
 				switch status.Audio {

@@ -29,11 +29,13 @@ var dispatchVariants = map[string]DispatchRole{
 type dispatchEntry struct {
 	play      Play
 	confirmed time.Time
+	shown     time.Time
 }
 
-type DispatchLog struct {
-	entries  [3]dispatchEntry
-	previous *Track
+type DispatchQueue struct {
+	entries [8]dispatchEntry
+	count   int
+	latest  Play
 }
 
 func readingTime(text string) time.Duration {
@@ -56,78 +58,89 @@ func readingTime(text string) time.Duration {
 	return min(8*time.Second, max(3*time.Second, duration))
 }
 
-func (log DispatchLog) timeline(style Style) (lines [3]string, starts [3]time.Time, until time.Time) {
-	for index, entry := range log.entries {
-		if entry.play.Track == nil {
-			break
+func (entry dispatchEntry) ready(style Style) time.Time {
+	start := entry.play.Start.Add(time.Duration(style.Offset)*time.Millisecond + time.Duration(entry.play.Track.Cues[0].Start*float64(time.Second)))
+	if start.Before(entry.confirmed) {
+		return entry.confirmed
+	}
+	return start
+}
+
+func (queue *DispatchQueue) advance(now time.Time, style Style) (Play, time.Time) {
+	for queue.count > 0 {
+		entry := &queue.entries[0]
+		if entry.shown.IsZero() {
+			if ready := entry.ready(style); !now.Before(ready) {
+				entry.shown = ready
+			} else {
+				break
+			}
 		}
 		cue := entry.play.Track.Cues[0]
-		text := cue.Text(style.Language)
-		lines[index] = text
-		origin := entry.play.Start.Add(time.Duration(style.Offset) * time.Millisecond)
-		start := origin.Add(time.Duration(cue.Start * float64(time.Second)))
-		if start.Before(entry.confirmed) {
-			start = entry.confirmed
+		end := entry.play.Start.Add(time.Duration(style.Offset)*time.Millisecond + time.Duration(cue.End*float64(time.Second)))
+		if read := entry.shown.Add(readingTime(cue.Text(style.Language))); end.Before(read) {
+			end = read
 		}
-		starts[index] = start
-		end := origin.Add(time.Duration(cue.End * float64(time.Second)))
-		if earliest := start.Add(readingTime(text)); end.Before(earliest) {
-			end = earliest
+		end = end.Add(time.Duration(style.ExtraSeconds) * time.Second)
+		if queue.count > 1 {
+			next := &queue.entries[1]
+			ready := next.ready(style)
+			hold := entry.shown.Add(800 * time.Millisecond)
+			if ready.Before(hold) {
+				ready = ready.Add(min(hold.Sub(ready), 1200*time.Millisecond))
+			}
+			if !now.Before(ready) {
+				next.shown = ready
+			} else if now.Before(end) {
+				return entry.play, end
+			}
+		} else if now.Before(end) {
+			return entry.play, end
 		}
-		if end.After(until) {
-			until = end
-		}
+		queue.count--
+		copy(queue.entries[:queue.count], queue.entries[1:])
+		queue.entries[queue.count] = dispatchEntry{}
 	}
-	return lines, starts, until.Add(time.Duration(style.ExtraSeconds) * time.Second)
+	return Play{}, time.Time{}
 }
 
-func (log *DispatchLog) Update(play Play, now time.Time, style Style) {
+func (queue *DispatchQueue) Update(play Play, now time.Time, style Style) {
 	if !style.Enabled {
-		*log = DispatchLog{}
+		*queue = DispatchQueue{}
 		return
 	}
-	_, _, until := log.timeline(style)
-	if !now.Before(until) {
-		log.entries = [3]dispatchEntry{}
-	}
-	previous := log.previous
-	log.previous = play.Track
-	if play.Track == nil || play.Track == previous || len(play.Track.Cues) == 0 || play.Track.Cues[0].Text(style.Language) == "" {
+	queue.advance(now, style)
+	track, previous := play.Track, queue.latest.Track
+	if track == nil || len(track.Cues) == 0 || track.Cues[0].Text(style.Language) == "" {
 		return
 	}
-	for index, entry := range log.entries {
-		track := entry.play.Track
-		if track == nil {
-			log.entries[index] = dispatchEntry{play, now}
-			return
-		}
-		if track == play.Track || track.Audio != "" && track.Audio == play.Track.Audio && entry.play.Start.Sub(play.Start).Abs() < 600*time.Millisecond {
+	if previous != nil {
+		delta := play.Start.Sub(queue.latest.Start)
+		if delta <= alignmentTolerance || delta < 600*time.Millisecond && (previous == track || track.Audio != "" && track.Audio == previous.Audio) {
 			return
 		}
 	}
-	copy(log.entries[:], log.entries[1:])
-	log.entries[len(log.entries)-1] = dispatchEntry{play, now}
+	if queue.count == len(queue.entries) {
+		copy(queue.entries[1:], queue.entries[2:])
+		queue.count--
+	}
+	queue.latest = play
+	queue.entries[queue.count] = dispatchEntry{play: play, confirmed: now}
+	queue.count++
+	queue.advance(now, style)
 }
 
-func (log DispatchLog) View(now time.Time, style Style) Card {
-	var card Card
-	if !style.Enabled {
-		return card
+func (queue DispatchQueue) Active() bool {
+	return queue.count > 0
+}
+
+func (queue DispatchQueue) View(now time.Time, style Style) Card {
+	if !style.Enabled || !queue.Active() {
+		return Card{}
 	}
-	lines, starts, until := log.timeline(style)
-	if !now.Before(until) {
-		return card
+	play, until := queue.advance(now, style)
+	if play.Track == nil {
+		return Card{}
 	}
-	count := 0
-	for index, text := range lines {
-		if text == "" || now.Before(starts[index]) {
-			continue
-		}
-		card.Lines[count] = text
-		card.Roles[count] = log.entries[index].play.Track.Role
-		card.RowOpacity[count] = min(1, now.Sub(starts[index]).Seconds()/.09, until.Sub(now).Seconds()/.35)
-		card.Opacity = 1
-		count++
-	}
-	return card
+	return Card{Lines: [3]string{1: play.Track.Cues[0].Text(style.Language)}, Role: play.Track.Role, Opacity: min(1, until.Sub(now).Seconds()/.35), play: play}
 }
