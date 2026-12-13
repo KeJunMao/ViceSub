@@ -89,6 +89,17 @@ func (recap *Recap) Reset() {
 
 func (recap *Recap) Observe(now time.Time, cards Cards) {
 	for kind, card := range cards {
+		if Kind(kind) == Police && card.Dispatch[0].play.Track != nil {
+			for _, message := range card.Dispatch {
+				if message.play.Track == nil || !message.play.Start.After(recap.last[Police].start) {
+					continue
+				}
+				recap.last[Police].start = message.play.Start
+				track := message.play.Track
+				recap.Append(Entry{Time: now, Kind: Police, Role: message.Role, Title: track.Title, Cue: track.Cues[0]})
+			}
+			continue
+		}
 		track := card.play.Track
 		if track == nil || card.Opacity <= 0 || card.Lines[1] == "" {
 			continue

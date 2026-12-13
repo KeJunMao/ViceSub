@@ -88,7 +88,7 @@ func (view view) languageStep(cx *core.Scope) core.Node {
 		return current
 	}
 	preview := box(core.Style{Height: core.Pt(218), CornerRadius: 18, Overflow: core.Hidden}, scenery(),
-		subtitle(sub.Radio, style, func() sub.Card { return sample(sub.Radio, style().Language) }, .8))
+		subtitle(sub.Radio, style, func() sub.Card { return sample(sub.Radio, style().Language) }, .8, nil))
 	next := view.primary("继续", func() {
 		config := view.config.GetUntracked()
 		if config.Onboarded && selected.GetUntracked() == config.Styles[sub.Radio].Language {

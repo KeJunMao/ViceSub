@@ -757,7 +757,7 @@ func TestPoliceSequence(t *testing.T) {
 		track := plays[Police].Track
 		dispatch.Update(plays[Police], stamp, Defaults()[Police])
 		if card := dispatch.View(stamp, Defaults()[Police]); card.Opacity > 0 {
-			current := dispatch.entries[0].play.Track
+			current := card.play.Track
 			if card.Lines != [3]string{1: current.Cues[0].Text("简中")} || card.Role != current.Role {
 				t.Fatalf("wrong active dispatch %d: %v", current.ID, card)
 			}

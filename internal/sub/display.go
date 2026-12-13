@@ -77,6 +77,7 @@ type Play struct {
 type Plays [Count]Play
 
 type Card struct {
+	Dispatch       [3]DispatchMessage
 	Lines          [3]string
 	Role           DispatchRole
 	Opacity, Shift float64

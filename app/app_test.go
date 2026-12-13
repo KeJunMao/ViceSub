@@ -191,7 +191,7 @@ func TestOverlay(t *testing.T) {
 		for index, line := range []string{"附近有巡逻车吗？", "调度中心，收到。", "我们正在前往市中心的路上。"} {
 			report := voice(line)
 			report.Track.Role = demoDispatch[index].Role
-			arrival := time.Now().Add(time.Duration((index-2)*8-1) * time.Second)
+			arrival := time.Now().Add(time.Duration(index-2) * 450 * time.Millisecond)
 			report.Start = arrival.Add(-2 * time.Second)
 			report.Track.Cues[0].End = 1.8
 			dispatch.Update(report, arrival, sub.Defaults()[sub.Police])
@@ -206,9 +206,8 @@ func TestOverlay(t *testing.T) {
 	panel.Find("label:你正在收听罪城电台。")
 	panel.Find("label:/Follow the lights home/")
 	panel.Find("label:/嘿，你也要去市中心吗/")
-	if panel.Exists("label:/附近有巡逻车吗|调度中心，收到/") {
-		t.Fatal("previous dispatch still on screen")
-	}
+	panel.Find("label:/调度中心：附近有巡逻车吗/")
+	panel.Find("label:/警员：调度中心，收到/")
 	panel.Find("label:/空中调度：我们正在前往市中心/")
 	showRole := func(show bool) {
 		app.Post(func() {
@@ -364,9 +363,10 @@ func TestCanvas(t *testing.T) {
 	app.Find("id:channel-0")
 	app.Press("role:button 试播")
 	app.Advance(3700 * time.Millisecond)
+	app.Find("label:/调度中心：附近有巡逻车吗/")
 	app.Find("label:/警员：调度中心，收到/")
-	if app.Exists("label:/附近有巡逻车吗|目标正沿海岸/") {
-		t.Fatal("the demo displayed multiple dispatches at once")
+	if app.Exists("label:/目标正沿海岸/") {
+		t.Fatal("the demo displayed the third dispatch before its start")
 	}
 	app.Find("label:/夜幕降临/")
 	app.Find("label:/Follow the lights home/")
@@ -490,6 +490,55 @@ func TestProgramTimingOverlap(t *testing.T) {
 	}
 }
 
+func TestDispatchMotion(t *testing.T) {
+	style := sub.Defaults()[sub.Police]
+	style.ShowRole = false
+	start := time.Unix(100, 0)
+	var queue sub.DispatchQueue
+	var motion dispatchMotion
+	drawAt := func(elapsed time.Duration) map[string]float32 {
+		card := queue.View(start.Add(elapsed), style)
+		draw := core.NewDrawing(nil)
+		paintCaption(draw, core.Size{Width: 1600, Height: 900}, sub.Police, style, card, 0, motion.frame(card, elapsed))
+		positions := map[string]float32{}
+		for _, op := range draw.Ops {
+			if op.Kind == core.DrawFillText {
+				positions[op.Text] = op.Y
+			}
+		}
+		return positions
+	}
+	add := func(text string, elapsed time.Duration) {
+		now := start.Add(elapsed)
+		track := &sub.Track{Cues: []sub.Cue{{End: 1, Chinese: text}}}
+		queue.Update(sub.Play{Track: track, Start: now}, now, style)
+		drawAt(elapsed)
+	}
+	add("一", 0)
+	enter := drawAt(110 * time.Millisecond)
+	settled := drawAt(220 * time.Millisecond)
+	if enter["一"] <= settled["一"] || settled["一"] == 0 {
+		t.Fatal("new report did not slide into place", enter, settled)
+	}
+	add("二", time.Second)
+	add("三", 2*time.Second)
+	before := drawAt(2500 * time.Millisecond)
+	add("四", 3*time.Second)
+	exit := drawAt(3050 * time.Millisecond)
+	middle := drawAt(3185 * time.Millisecond)
+	after := drawAt(3300 * time.Millisecond)
+	if len(exit) != 3 || exit["四"] != 0 || len(middle) != 3 || middle["一"] != 0 ||
+		!(before["二"] > middle["二"] && middle["二"] > after["二"]) {
+		t.Fatal("replacement jumped or exceeded three reports", before, exit, middle, after)
+	}
+	drawAt(5350 * time.Millisecond)
+	shifting := drawAt(5460 * time.Millisecond)
+	done := drawAt(5570 * time.Millisecond)
+	if !(after["三"] > shifting["三"] && shifting["三"] > done["三"]) || done["三"] != settled["一"] {
+		t.Fatal("expired row did not close smoothly", after, shifting, done)
+	}
+}
+
 func TestDispatchLabels(t *testing.T) {
 	style := sub.Defaults()[sub.Police]
 	colors := make(map[core.Color]bool)
@@ -506,7 +555,7 @@ func TestDispatchLabels(t *testing.T) {
 		t.Fatal(got)
 	}
 	draw := core.NewDrawing(nil)
-	paintCaption(draw, core.Size{Width: 1600, Height: 900}, sub.Police, style, card, 0)
+	paintCaption(draw, core.Size{Width: 1600, Height: 900}, sub.Police, style, card, 0, dispatchFrame{})
 	var fill core.Color
 	var runs []string
 	for _, op := range draw.Ops {

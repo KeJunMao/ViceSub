@@ -306,7 +306,7 @@ func TestRecapConcurrentSubtitles(t *testing.T) {
 	if recap.Counts != [Count]int{0, 1, 1, 1, 2} || recap.Len() != 5 {
 		t.Fatal("recorded a hidden channel or missed simultaneous cues", recap.Counts)
 	}
-	if recap.recent[3].Role != DispatchCenter || recap.recent[4].Role != Officer || recap.recent[4].Time != start.Add(800*time.Millisecond) {
-		t.Fatal("dispatch recorded before the handoff", recap.recent)
+	if recap.recent[3].Role != DispatchCenter || recap.recent[4].Role != Officer || recap.recent[4].Time != second.Start {
+		t.Fatal("dispatch not recorded in display order", recap.recent)
 	}
 }

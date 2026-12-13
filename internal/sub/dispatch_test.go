@@ -5,39 +5,36 @@ import (
 	"time"
 )
 
-func TestDispatchReadingTime(t *testing.T) {
-	if readingTime("收到。") != 3*time.Second || readingTime("Copy that.") != 3*time.Second {
-		t.Fatal("short lines must remain readable")
-	}
-	text := "附近的巡逻车请回复调度中心，我们收到一份新的报告。"
-	if readingTime(text) <= 4*time.Second || readingTime(text+"\nAny nearby units available to respond?") <= readingTime(text) || readingTime(text+text) != 8*time.Second {
-		t.Fatal("reading time must account for both languages and have an upper bound")
-	}
-}
-
 func TestDispatchQueue(t *testing.T) {
 	now := time.Unix(100, 0)
 	style := Defaults()[Police]
 	style.ExtraSeconds = 20
 	var queue DispatchQueue
-	for index, role := range []DispatchRole{DispatchCenter, Officer, AirDispatch} {
+	for index, role := range []DispatchRole{Tower, DispatchCenter, Officer, AirDispatch} {
 		track := &Track{Role: role, Cues: []Cue{{End: 1, Chinese: "收到。", Source: "Copy."}}}
 		start := now.Add(time.Duration(index) * 450 * time.Millisecond)
 		queue.Update(Play{Track: track, Start: start}, start, style)
 	}
-	for _, check := range []struct {
-		millis int
-		role   DispatchRole
-	}{{900, Officer}, {1599, Officer}, {1600, AirDispatch}, {24000, AirDispatch}} {
-		card := queue.View(now.Add(time.Duration(check.millis)*time.Millisecond), style)
-		if card.Role != check.role || card.Lines != [3]string{1: "收到。"} || card.Opacity != 1 {
-			t.Fatal(check, card)
+	view := func(ms int) Card { return queue.View(now.Add(time.Duration(ms)*time.Millisecond), style) }
+	for index, role := range []DispatchRole{DispatchCenter, Officer, AirDispatch} {
+		message := view(4450).Dispatch[index]
+		if message.Role != role || message.Text != "收到。" || message.Opacity != 1 {
+			t.Fatal("expected the latest three reports in order", message)
 		}
 	}
-	if card := queue.View(now.Add(24400*time.Millisecond), style); card.Opacity <= 0 || card.Opacity >= 1 {
+	if rows := view(4625).Dispatch; rows[0].Opacity != .5 || rows[1].Opacity != 1 || rows[2].Opacity != 1 {
+		t.Fatal("reports should fade independently", rows)
+	}
+	if rows := view(4800).Dispatch; rows[0].Role != Officer || rows[1].Role != AirDispatch || rows[2].Opacity != 0 {
+		t.Fatal("expired report left a gap", rows)
+	}
+	if card := view(25350); card.Opacity != 1 || card.Dispatch[0].Role != AirDispatch {
+		t.Fatal("last report lost its extra hold", card)
+	}
+	if card := view(25500); card.Opacity <= 0 || card.Opacity >= 1 {
 		t.Fatal("last report should fade", card)
 	}
-	if queue.View(now.Add(24600*time.Millisecond), style) != (Card{}) {
+	if view(25700) != (Card{}) {
 		t.Fatal("tail did not expire")
 	}
 }
@@ -71,7 +68,7 @@ func TestDispatchOrder(t *testing.T) {
 	queue.Update(report("一", at(-550)), at(100), style)
 	queue.Update(report("二", at(200)), at(500), style)
 	queue.Update(report("三", at(200)), at(550), style)
-	if queue.count != 2 || queue.View(at(799), style).Lines[1] != "一" || queue.View(at(800), style).Lines[1] != "二" {
+	if rows := queue.View(at(550), style).Dispatch; queue.count != 2 || rows[0].Text != "一" || rows[1].Text != "二" {
 		t.Fatal("short report skipped or repeated")
 	}
 	queue.Update(first, at(900), style)
@@ -85,13 +82,13 @@ func TestDispatchOrder(t *testing.T) {
 	if card := queue.View(at(1700), style); card.Lines[1] != "一" {
 		t.Fatal("missed a repeated phrase with a new start", card)
 	}
-	queue.Update(Play{}, at(4800), style)
-	queue.Update(first, at(4900), style)
+	queue.Update(Play{}, at(5600), style)
+	queue.Update(first, at(5700), style)
 	if queue.Active() {
 		t.Fatal("expired report returned")
 	}
 	style.Enabled = false
-	queue.Update(Play{}, at(5100), style)
+	queue.Update(Play{}, at(5800), style)
 	if queue != (DispatchQueue{}) {
 		t.Fatal("disabled channel retained history")
 	}
@@ -112,14 +109,14 @@ func TestDispatchOffsetsAndSilence(t *testing.T) {
 		t.Fatal("silence or offset shortened reading time")
 	}
 	style.ExtraSeconds = 0
-	if log.View(start.Add(5*time.Second), style) != (Card{}) {
-		t.Fatal("zero extra time should restore the reading budget")
+	if log.View(start.Add(6*time.Second), style) != (Card{}) {
+		t.Fatal("zero extra time should restore the three-second hold")
 	}
 	style.ExtraSeconds = 20
 	if log.View(start.Add(24*time.Second), style).Lines[1] == "" {
 		t.Fatal("longer retention did not apply to visible messages")
 	}
-	log.Update(Play{}, start.Add(25*time.Second), style)
+	log.Update(Play{}, start.Add(26*time.Second), style)
 	if log.Active() {
 		t.Fatal("expired report persisted")
 	}

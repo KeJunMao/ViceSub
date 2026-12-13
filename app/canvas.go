@@ -24,6 +24,7 @@ type studio struct {
 	hover        *core.Signal[sub.Kind]
 	draft        *core.Signal[sub.Style]
 	frames       [sub.Count]captionBox
+	dispatch     dispatchMotion
 	stageRef     core.Ref
 	stageSize    core.Size
 	corner       core.Point
@@ -304,6 +305,11 @@ func (studio *studio) draw(draw *core.Drawing, bounds core.Size) {
 	scale := min(width/1600, height/900)
 	logical := core.Size{Width: core.Points(width / scale), Height: core.Points(height / scale)}
 	cards := studio.cards(styles)
+	elapsed := studio.elapsed.Get()
+	if !studio.running.Get() {
+		elapsed = -time.Second
+	}
+	motion := studio.dispatch.frame(cards[sub.Police], elapsed)
 	studio.frames = [sub.Count]captionBox{}
 	paint := func(kind sub.Kind) {
 		style := styles[kind]
@@ -311,7 +317,7 @@ func (studio *studio) draw(draw *core.Drawing, bounds core.Size) {
 			return
 		}
 		draw.Save().Scale(scale, scale)
-		rect := paintCaption(draw, logical, kind, style, cards[kind], 0)
+		rect := paintCaption(draw, logical, kind, style, cards[kind], 0, motion)
 		draw.Restore()
 		studio.frames[kind] = captionBox{rect.left * scale, rect.top * scale, rect.width * scale, rect.height * scale}
 	}

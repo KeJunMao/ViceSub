@@ -121,7 +121,7 @@ func captionPosition(kind sub.Kind, style sub.Style, screen float32) (float32, f
 	}
 }
 
-func paintCaption(draw *core.Drawing, bounds core.Size, kind sub.Kind, config sub.Style, card sub.Card, previewScale float32) captionBox {
+func paintCaption(draw *core.Drawing, bounds core.Size, kind sub.Kind, config sub.Style, card sub.Card, previewScale float32, motion dispatchFrame) captionBox {
 	if card.Opacity <= 0 {
 		return captionBox{}
 	}
@@ -131,16 +131,15 @@ func paintCaption(draw *core.Drawing, bounds core.Size, kind sub.Kind, config su
 	left, span, align := captionPosition(kind, config, width)
 	draw.SetTextAlign(align).SetTextBaseline(core.BaselineMiddle).SetLineJoin(core.JoinRound)
 	draw.SetTextRendering(core.TextRenderingGeometricPrecision)
+	if kind == sub.Police {
+		return paintDispatch(draw, config, card, left, span, size, height, motion)
+	}
 	current := wrapCaption(draw, captionLabel(kind, config, card), span, size)
 	top := height*float32(config.Top)/100 - current.height/2
 	opacity, color := float32(card.Opacity), tint(config.Color)
 	padding := height * .02
 	rect := captionBox{left: left - current.width/2, width: current.width, height: current.height}
-	if kind == sub.Police {
-		current.role = dispatchLabel(card.Role, config)
-		rect.left = left
-		top = height*float32(config.Top)/100 - size*.62
-	} else if kind == sub.Music {
+	if kind == sub.Music {
 		previous := wrapCaption(draw, card.Lines[0], span, size*.84)
 		next := wrapCaption(draw, card.Lines[2], span, size*.84)
 		gap := size * .38
@@ -162,19 +161,132 @@ func paintCaption(draw *core.Drawing, bounds core.Size, kind sub.Kind, config su
 	return rect
 }
 
+func dispatchMessages(card sub.Card) []sub.DispatchMessage {
+	if card.Dispatch[0].Opacity == 0 {
+		return []sub.DispatchMessage{{Text: card.Lines[1], Role: card.Role, Opacity: card.Opacity}}
+	}
+	count := 0
+	for _, message := range card.Dispatch {
+		if message.Opacity <= 0 {
+			break
+		}
+		count++
+	}
+	return card.Dispatch[:count]
+}
+
+type dispatchFrame struct {
+	previous  [3]sub.DispatchMessage
+	remaining float32
+	outgoing  float32
+}
+
+type dispatchMotion struct {
+	current, previous [3]sub.DispatchMessage
+	started, last     time.Duration
+}
+
+func (motion *dispatchMotion) frame(card sub.Card, now time.Duration) dispatchFrame {
+	if now < 0 || now < motion.last || card.Dispatch[0].Opacity == 0 {
+		*motion = dispatchMotion{current: card.Dispatch, last: now, started: now - time.Second}
+		return dispatchFrame{}
+	}
+	for index, message := range card.Dispatch {
+		if !message.SamePlay(motion.current[index]) {
+			motion.previous, motion.started = motion.current, now
+			break
+		}
+	}
+	motion.current, motion.last = card.Dispatch, now
+	age := now - motion.started
+	if motion.previous[2].Opacity > 0 && card.Dispatch[2].Opacity > 0 && !motion.previous[0].SamePlay(card.Dispatch[0]) {
+		const exit = 75 * time.Millisecond
+		if age < exit {
+			return dispatchFrame{previous: motion.previous, outgoing: 1 - float32(age)/float32(exit)}
+		}
+		age -= exit
+	}
+	remaining := 1 - float32(age)/float32(220*time.Millisecond)
+	if remaining <= 0 {
+		return dispatchFrame{}
+	}
+	return dispatchFrame{previous: motion.previous, remaining: remaining * remaining * (3 - 2*remaining)}
+}
+
+func paintDispatch(draw *core.Drawing, style sub.Style, card sub.Card, left, span, size, height float32, motion dispatchFrame) captionBox {
+	if motion.outgoing > 0 {
+		card.Dispatch = motion.previous
+		card.Dispatch[0].Opacity *= float64(motion.outgoing)
+		motion = dispatchFrame{}
+	}
+	messages := dispatchMessages(card)
+	var blocks [len(card.Dispatch)]captionBlock
+	gap, padding := size*.35, height*.02
+	measure := func(message sub.DispatchMessage) captionBlock {
+		role := dispatchLabel(message.Role, style)
+		block := wrapCaption(draw, role.prefix+message.Text, span, size)
+		block.role = role
+		return block
+	}
+	anchor := func(total float32) float32 {
+		return max(padding, min(height*float32(style.Top)/100-size*.62, height-padding-total))
+	}
+	rect := captionBox{left: left, height: gap * float32(len(messages)-1)}
+	for index, message := range messages {
+		block := measure(message)
+		blocks[index] = block
+		rect.width = max(rect.width, block.width)
+		rect.height += block.height
+	}
+	rect.top = anchor(rect.height)
+	var offsets [len(card.Dispatch)]float32
+	var extent float32
+	for index, previous := range motion.previous {
+		if previous.Opacity <= 0 {
+			break
+		}
+		offsets[index] = extent
+		extent += measure(previous).height + gap
+	}
+	oldTop := anchor(extent - gap)
+	top := rect.top
+	for index, message := range messages {
+		from := max(top+size*.4, oldTop+extent)
+		alpha := 1 - motion.remaining
+		for prior, previous := range motion.previous {
+			if previous.Opacity > 0 && message.SamePlay(previous) {
+				from, alpha = oldTop+offsets[prior], 1
+				break
+			}
+		}
+		position := top + (from-top)*motion.remaining
+		blocks[index].paint(draw, left, position, float32(message.Opacity)*alpha, tint(style.Color))
+		top += blocks[index].height + gap
+	}
+	return rect
+}
+
 func captionLabel(kind sub.Kind, style sub.Style, card sub.Card) string {
 	if kind == sub.Police && card.Lines[1] != "" {
-		return dispatchLabel(card.Role, style).prefix + card.Lines[1]
+		var labels []string
+		for _, message := range dispatchMessages(card) {
+			labels = append(labels, dispatchLabel(message.Role, style).prefix+message.Text)
+		}
+		return strings.Join(labels, "\n")
 	}
 	return card.Lines[1]
 }
 
-func subtitle(kind sub.Kind, style func() sub.Style, frame func() sub.Card, previewScale float32) core.Node {
+func subtitle(kind sub.Kind, style func() sub.Style, frame func() sub.Card, previewScale float32, motion *core.Signal[dispatchFrame]) core.Node {
 	return core.Canvas{
 		Style:     core.Style{Position: core.Absolute, Width: core.Pct(100), Height: core.Pct(100)},
 		LabelFunc: func() string { return captionLabel(kind, style(), frame()) },
 		Draw: func(draw *core.Drawing, bounds core.Size) {
-			paintCaption(draw, bounds, kind, style(), frame(), previewScale)
+			var transition dispatchFrame
+			if kind == sub.Police && motion != nil {
+				transition = motion.Get()
+			}
+			paintCaption(draw, bounds, kind, style(), frame(), previewScale, transition)
 		},
 	}
 }
@@ -205,6 +317,9 @@ func panelFrame(area win.Area, displays []core.DisplayInfo) core.WindowFrame {
 
 func (app *application) overlay() {
 	cards := core.NewSignal(app.cx, sub.Cards{})
+	transition := core.NewSignal(app.cx, dispatchFrame{})
+	var motion dispatchMotion
+	origin := time.Now()
 	frame := core.NewSignal(app.cx, core.WindowFrame{})
 	var panel *desktop.Window
 	var stop func() bool
@@ -233,11 +348,13 @@ func (app *application) overlay() {
 				cx.Effect(func() { desktop.SetWindowFrame(cx, frame.Get()) })
 				var layers []core.Node
 				for kind := range sub.Count {
-					layers = append(layers, subtitle(kind, func() sub.Style { return app.config.Get().Styles[kind] }, func() sub.Card { return cards.Get()[kind] }, 0))
+					layers = append(layers, subtitle(kind, func() sub.Style { return app.config.Get().Styles[kind] }, func() sub.Card { return cards.Get()[kind] }, 0, transition))
 				}
 				return core.View{TestID: "hud", Style: core.Style{FlexGrow: 1}, Children: layers}
 			})
 		}
+		animation := motion.frame(next[sub.Police], now.Sub(origin))
+		transition.Set(animation)
 		cards.Set(next)
 		if visible && panel != nil {
 			if !panel.Visible() {
@@ -247,7 +364,11 @@ func (app *application) overlay() {
 			panel.Hide()
 		}
 		if (status.Plays != (sub.Plays{}) || status.Dispatch.Active()) && !app.paused.GetUntracked() {
-			stop = app.cx.AfterFunc(time.Second/40, update)
+			interval := time.Second / 40
+			if animation.remaining > 0 || animation.outgoing > 0 {
+				interval = time.Second / 60
+			}
+			stop = app.cx.AfterFunc(interval, update)
 		}
 	}
 	app.cx.Effect(func() {
