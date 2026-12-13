@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+	"vicesub/internal/network"
 )
 
 type Report func(message string, fraction float64)
@@ -164,13 +165,14 @@ func writeFile(ctx context.Context, path string, input io.Reader, limit int64) e
 }
 
 func download(ctx context.Context, base string, item Item, report Report) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
+	defer cancel()
 	req, err := packageRequest(ctx, base, item.Name)
 	if err != nil {
 		return err
 	}
 	report("正在连接下载源 · "+item.Title(), 0)
-	client := http.Client{Timeout: 2 * time.Hour}
-	resp, err := client.Do(req)
+	resp, err := network.Do(req)
 	if err != nil {
 		return err
 	}

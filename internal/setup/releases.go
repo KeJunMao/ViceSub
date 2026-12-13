@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"vicesub/internal/network"
 )
 
 const (
@@ -123,7 +125,7 @@ func latest(ctx context.Context, endpoint string) (Release, error) {
 		}
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("User-Agent", "ViceSub")
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := network.Do(req)
 		if err != nil {
 			return Release{}, err
 		}

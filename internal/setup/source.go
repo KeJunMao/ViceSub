@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"vicesub/internal/network"
 )
 
 func ValidSource(base string) bool {
@@ -41,7 +43,7 @@ func MeasureSpeed(ctx context.Context, base, name string) (float64, error) {
 	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", sampleSize-1))
 	req.Header.Set("Accept-Encoding", "identity")
 	start := time.Now()
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := network.Do(req)
 	if err != nil {
 		return 0, err
 	}

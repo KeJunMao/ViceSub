@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/mod/semver"
 	"golang.org/x/net/html"
+	"vicesub/internal/network"
 )
 
 const (
@@ -49,7 +50,7 @@ func fetch(ctx context.Context, address string) (Release, error) {
 		return Release{}, err
 	}
 	request.Header.Set("Cache-Control", "no-cache")
-	response, err := http.DefaultClient.Do(request)
+	response, err := network.Do(request)
 	if err != nil {
 		return Release{}, err
 	}
