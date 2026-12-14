@@ -338,7 +338,7 @@ func (app *application) overlay() {
 			app.recap.Observe(now, next)
 			app.recapSize.Set(app.recap.Len())
 		}
-		visible := status.Area.Width > 0 && !app.paused.GetUntracked() && next != (sub.Cards{})
+		visible := status.Area.Width > 0 && status.Area.Height > 0 && !app.paused.GetUntracked()
 		if visible {
 			frame.Set(panelFrame(status.Area, app.cx.Env().Displays()))
 		}

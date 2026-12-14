@@ -227,6 +227,25 @@ func TestOverlay(t *testing.T) {
 	if !panel.Config().NoActivate || !panel.Config().Transparent || panel.Config().PointerEvents != core.WindowPointerNone {
 		t.Fatal(panel.Config())
 	}
+	var playing live.Status
+	beforeGap := len(panel.Window())
+	app.Post(func() {
+		playing = state.GetUntracked()
+		state.Set(live.Status{Area: playing.Area})
+	})
+	app.Advance(100 * time.Millisecond)
+	if panel.Exists("label:/Follow the lights home/") {
+		t.Fatal("caption remained during silence")
+	}
+	if nsgotest.Target() != "" && !panel.WindowState().Visible {
+		t.Fatal("HUD hidden during silence")
+	}
+	app.Post(func() { state.Set(playing) })
+	app.Advance(100 * time.Millisecond)
+	panel.Find("label:/Follow the lights home/")
+	if commands := panel.Window()[beforeGap:]; len(commands) != 0 {
+		t.Fatalf("caption gap changed the HUD window: %+v", commands)
+	}
 	if nsgotest.Target() == "" {
 		return
 	}
