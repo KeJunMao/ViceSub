@@ -121,6 +121,10 @@ func captionPosition(kind sub.Kind, style sub.Style, screen float32) (float32, f
 	}
 }
 
+func captionOpacity(style sub.Style, fade float64) float32 {
+	return float32(fade) * float32(100-min(100, max(0, style.Transparency))) / 100
+}
+
 func paintCaption(draw *core.Drawing, bounds core.Size, kind sub.Kind, config sub.Style, card sub.Card, previewScale float32, motion dispatchFrame) captionBox {
 	if card.Opacity <= 0 {
 		return captionBox{}
@@ -136,7 +140,7 @@ func paintCaption(draw *core.Drawing, bounds core.Size, kind sub.Kind, config su
 	}
 	current := wrapCaption(draw, captionLabel(kind, config, card), span, size)
 	top := height*float32(config.Top)/100 - current.height/2
-	opacity, color := float32(card.Opacity), tint(config.Color)
+	opacity, color := captionOpacity(config, card.Opacity), tint(config.Color)
 	padding := height * .02
 	rect := captionBox{left: left - current.width/2, width: current.width, height: current.height}
 	if kind == sub.Music {
@@ -260,7 +264,7 @@ func paintDispatch(draw *core.Drawing, style sub.Style, card sub.Card, left, spa
 			}
 		}
 		position := top + (from-top)*motion.remaining
-		blocks[index].paint(draw, left, position, float32(message.Opacity)*alpha, tint(style.Color))
+		blocks[index].paint(draw, left, position, captionOpacity(style, message.Opacity)*alpha, tint(style.Color))
 		top += blocks[index].height + gap
 	}
 	return rect

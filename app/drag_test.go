@@ -37,6 +37,26 @@ func TestCaptionHandleCursor(t *testing.T) {
 	}
 }
 
+func TestSubtitleTransparency(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless storage inspection")
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, false) },
+		nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}), nsgotest.Size(850, 620))
+	app.Focus("role:adjustable 透明度")
+	app.Key("right")
+	app.Find("text:1%")
+	raw, _ := app.Storage().GetItem("studio")
+	var config preferences
+	if err := json.Unmarshal([]byte(raw), &config); err != nil || config.Styles[sub.Music].Transparency != 1 || config.Styles[sub.Police].Transparency != 0 {
+		t.Fatal("unexpected saved transparency", config.Styles, err)
+	}
+	app.Press("role:button 恢复默认")
+	app.Find("text:/^0%$/")
+	app.Press("role:button 撤销")
+	app.Find("text:1%")
+}
+
 func TestSliderSave(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("headless storage inspection")

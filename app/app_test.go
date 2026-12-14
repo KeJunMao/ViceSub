@@ -689,6 +689,36 @@ func TestDispatchMotion(t *testing.T) {
 	}
 }
 
+func TestCaptionTransparency(t *testing.T) {
+	for kind := range sub.Count {
+		style := sub.Defaults()[kind]
+		card := sub.Card{Opacity: .5, Lines: [3]string{1: "字幕"}}
+		if kind == sub.Police {
+			card.Dispatch[0] = sub.DispatchMessage{Text: "字幕", Role: sub.Officer, Opacity: .5}
+		}
+		for transparency, want := range map[int]float32{0: .5, 50: .25, 100: 0} {
+			style.Transparency = transparency
+			draw := core.NewDrawing(nil)
+			paintCaption(draw, core.Size{Width: 1600, Height: 900}, kind, style, card, 0, dispatchFrame{})
+			var alpha, painted float32
+			for _, op := range draw.Ops {
+				switch op.Kind {
+				case core.DrawAlpha:
+					alpha = op.A
+				case core.DrawFillText, core.DrawStrokeText:
+					painted = alpha
+					if alpha != want {
+						t.Fatalf("channel %d transparency %d: alpha %v, want %v", kind, transparency, alpha, want)
+					}
+				}
+			}
+			if painted != want {
+				t.Fatalf("channel %d transparency %d: missing caption", kind, transparency)
+			}
+		}
+	}
+}
+
 func TestDispatchLabels(t *testing.T) {
 	style := sub.Defaults()[sub.Police]
 	colors := make(map[core.Color]bool)

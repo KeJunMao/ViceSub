@@ -208,6 +208,7 @@ func (studio *studio) inspector(cx *core.Scope) core.Node {
 		when(func() bool { return channelFor(studio.kind.Get()) == sub.Radio }, studio.programs),
 		studio.divider(), studio.languages(), studio.colors(cx),
 		studio.slider("字号", " pt", 14, 48, 1, func(style *sub.Style) *int { return &style.Size }),
+		studio.slider("透明度", "%", 0, 100, 1, func(style *sub.Style) *int { return &style.Transparency }),
 		studio.divider(), studio.placement(), timing,
 		when(func() bool { return studio.kind.Get() == sub.Police }, func() core.Node {
 			return studio.slider("末句额外停留", " 秒", 0, 20, 1, func(style *sub.Style) *int { return &style.ExtraSeconds })

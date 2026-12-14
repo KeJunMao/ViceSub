@@ -26,6 +26,7 @@ type Style struct {
 	Language     string
 	Size         int
 	Color        string
+	Transparency int
 	Left, Top    int
 	Offset       int
 	ExtraSeconds int
