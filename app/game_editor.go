@@ -7,6 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 	"vicesub/internal/live"
 	"vicesub/internal/sub"
 )
@@ -19,7 +20,6 @@ type gameEditor struct {
 	transition *core.Signal[dispatchFrame]
 	editor     *studio
 	placement  *core.Signal[core.Bounds]
-	automatic  *core.Signal[bool]
 	finish     func(bool)
 }
 
@@ -65,7 +65,6 @@ func (game *gameEditor) commit(app *application) {
 func (game *gameEditor) content(cx *core.Scope, app *application) core.Node {
 	game.live = core.NewSignal(cx, sub.Cards{})
 	game.placement = core.NewSignal(cx, core.Bounds{})
-	game.automatic = core.NewSignal(cx, false)
 	config := app.config.GetUntracked()
 	frozen := game.frozen(config.Styles)
 	selected, program := app.kind.GetUntracked(), app.program.GetUntracked()
@@ -84,7 +83,7 @@ func (game *gameEditor) content(cx *core.Scope, app *application) core.Node {
 	}
 	local := &application{cx: cx, config: core.NewSignal(cx, config), kind: core.NewSignal(cx, selected),
 		program: core.NewSignal(cx, program), grid: core.NewSignal(cx, false),
-		history: core.NewHistory(cx, config.subtitleSettings, core.HistoryOptions{})}
+		history: core.NewHistory(cx, config.subtitleSettings, core.HistoryOptions{Merge: 350 * time.Millisecond})}
 	surface := view{application: local, palette: midnight}
 	surface.theme(cx)
 	cancel := func() { game.finish(false) }
@@ -115,7 +114,7 @@ func (game *gameEditor) controls(editor *studio, cancel, done func()) core.Node 
 	var panel core.Ref
 	var start, previous core.Bounds
 	grip := core.View{TestID: "game-tools-grip", Label: "拖动面板", Style: core.Style{
-		Width: core.Pt(28), Height: core.Pt(34), Cursor: core.CursorGrab, CornerRadius: 8,
+		Width: core.Pt(34), Height: core.Pt(34), Cursor: core.CursorGrab, CornerRadius: 8,
 		AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
 		Hover: &core.Style{Background: editor.inset}, Active: &core.Style{Cursor: core.CursorGrabbing},
 	}, Children: []core.Node{icon(lucide.GripVertical(), 18, editor.muted)}, OnPan: func(event core.PanEvent) {
@@ -137,15 +136,16 @@ func (game *gameEditor) controls(editor *studio, cancel, done func()) core.Node 
 		button := editor.button(sub.Names[kind], func() { editor.selectChannel(kind) },
 			icon(channelSymbol(channelFor(kind)), 15, channelColor(channelFor(kind))), strong(sub.Names[kind], 12, white))
 		button.Selected = func() bool { return editor.kind.Get() == kind }
-		button.Style.Background, button.Style.Padding = 0, core.Symmetric(7, 9)
-		button.Style.Selected = &core.Style{Background: editor.track.Faded(.72)}
+		button.Style.Background, button.Style.Padding = 0, core.Symmetric(0, 2)
+		button.Style.FlexGrow, button.Style.FlexBasis, button.Style.Height = 1, core.Pt(0), core.Pt(34)
+		button.Style.Selected = &core.Style{Background: channelColor(channelFor(kind)).Faded(.22)}
 		tracks = append(tracks, button)
 	}
 	undo := editor.tool("撤销", lucide.Undo2(), func() { editor.restore(editor.history.Undo) })
 	redo := editor.tool("重做", lucide.Redo2(), func() { editor.restore(editor.history.Redo) })
 	undo.Disabled = func() bool { return !editor.history.CanUndo() }
 	redo.Disabled = func() bool { return !editor.history.CanRedo() }
-	tracks = append(tracks, gap(), undo, redo)
+	tracks = append(tracks, undo, redo)
 	header := row(tracks...)
 	header.Style.Gap = 3
 	resize := func(delta int) func() {
@@ -180,10 +180,26 @@ func (game *gameEditor) controls(editor *studio, cancel, done func()) core.Node 
 			}
 		})
 	}, dynamic(func() string { return editor.style().Language }, 12, white))
-	language.Style.Padding = core.Symmetric(8, 7)
+	language.Style.Padding = core.All(0)
+	language.Style.Width, language.Style.Height = core.Pt(54), core.Pt(34)
 	colors := row(editor.swatches()...)
 	colors.Style.Gap = 10
-	tools := row(visibility, size, language, colors, gap(), editor.action("取消", nil, cancel), editor.primary("完成", done))
+	opacity := ui.Slider{Label: "透明度", Max: 100, Step: 1,
+		Style: core.Style{Width: core.Pt(96), Height: core.Pt(20)},
+		Value: func() float64 { return float64(editor.style().Transparency) },
+		OnChange: func(value float64) {
+			if editor.lastSlider != "透明度" {
+				editor.history.Break()
+				editor.lastSlider = "透明度"
+			}
+			editor.edit(styleChange(editor.kind.GetUntracked(), func(style *sub.Style) { style.Transparency = int(value) }))
+		}}
+	percent := dynamic(func() string { return fmt.Sprintf("%d%%", editor.style().Transparency) }, 12, white)
+	percent.Style.Width, percent.Style.TextAlign = core.Pt(34), core.TextAlignRight
+	transparency := row(text("透明度", 12, editor.muted), opacity, percent)
+	transparency.Style.Gap, transparency.Style.Height = 4, core.Pt(34)
+	transparency.Style.Padding, transparency.Style.CornerRadius, transparency.Style.Background = core.Symmetric(0, 10), 10, editor.inset
+	tools := row(visibility, size, language, colors, gap(), transparency)
 	tools.Style.Gap = 8
 	hint := dynamic(func() string {
 		style := editor.style()
@@ -194,40 +210,33 @@ func (game *gameEditor) controls(editor *studio, cancel, done func()) core.Node 
 		if game.frozen(editor.config.Get().Styles)[editor.kind.Get()].Opacity <= 0 {
 			source = "示例"
 		}
-		return fmt.Sprintf("%s   ·   横向 %d%%   纵向 %d%%   ·   拖动四角缩放", source, style.Left, style.Top)
+		return fmt.Sprintf("%s   ·   横向 %d%%   纵向 %d%%", source, style.Left, style.Top)
 	}, 12, editor.muted)
-	preview := editor.link("实时预览  F", lucide.Maximize2(), func() { editor.focus.Set(true) })
+	preview := editor.link("实时预览", lucide.Maximize2(), func() { editor.focus.Set(true) })
+	preview.Tooltip = text("实时预览 · F", 12, editor.ink)
 	manual := func() bool { return game.placement.Get().Size.Width > 0 }
-	center := func() {
-		game.automatic.Set(false)
-		game.placement.Set(core.Bounds{})
-	}
 	reset := when(manual, func() core.Node {
-		return editor.tool("面板居中", lucide.LocateFixed(), center)
+		return editor.tool("面板居中", lucide.LocateFixed(), func() { game.placement.Set(core.Bounds{}) })
 	})
-	mode := choose(func() bool { return game.automatic.Get() && !manual() }, func() core.Node {
-		return editor.link("面板居中", lucide.LocateFixed(), center)
-	}, func() core.Node {
-		return editor.link("自动避让", lucide.MoveVertical(), func() {
-			game.automatic.Set(true)
-			game.placement.Set(core.Bounds{})
-		})
-	})
+	cancelButton := editor.action("取消", nil, cancel)
+	cancelButton.Tooltip = text("放弃修改 · Esc", 12, editor.ink)
+	saveButton := editor.primary("完成", done)
+	saveButton.Tooltip = text("保存并退出 · Enter", 12, editor.ink)
+	for _, style := range []*core.Style{&preview.Style, &cancelButton.Style, &saveButton.Style} {
+		style.Width, style.Height, style.Padding = core.Pt(90), core.Pt(34), core.All(0)
+	}
+	saveButton.Children = []core.Node{strong("完成", 13, white)}
+	actions := row(hint, gap(), reset, preview, cancelButton, saveButton)
+	actions.Style.Gap = 8
 	return core.View{TestID: "game-tools", Ref: &panel, StyleFunc: func() core.Style {
-		style := core.Style{Position: core.Absolute, AlignSelf: core.AlignCenter, Width: core.Pt(578),
+		style := core.Style{Position: core.Absolute, AlignSelf: core.AlignCenter, Width: core.Pt(min(626, editor.scope.Env().Window().Width)),
 			Background: core.RGBA(0x171620, .96), BorderWidth: 1, BorderColor: white.Faded(.18),
-			CornerRadius: 22, Padding: core.Symmetric(10, 14), Gap: 6, Shadows: shadow(24, 8, ink.Faded(.36))}
+			CornerRadius: 22, Padding: core.Symmetric(12, 14), Gap: 10, Shadows: shadow(24, 8, ink.Faded(.36))}
 		if position := game.placement.Get(); position.Size.Width > 0 {
 			window := editor.scope.Env().Window()
 			style.Left = core.Pt(max(0, min(position.Origin.X, window.Width-position.Size.Width)))
 			style.Top = core.Pt(max(0, min(position.Origin.Y, window.Height-position.Size.Height)))
-		} else if game.automatic.Get() {
-			if editor.style().Top >= 50 {
-				style.Top = core.Pt(18)
-			} else {
-				style.Bottom = core.Pt(18)
-			}
 		}
 		return style
-	}, Children: []core.Node{header, editor.divider(), tools, row(hint, gap(), reset, mode, preview)}}
+	}, Children: []core.Node{header, editor.divider(), tools, editor.divider(), actions}}
 }

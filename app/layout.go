@@ -388,9 +388,46 @@ func (studio *studio) toolbar() core.Node {
 		return text("截图比例", 12, studio.muted)
 	}), play, gap(), row(scenes...), add,
 		box(core.Style{Width: core.Pt(1), Height: core.Pt(18), Background: studio.line}), undo, redo, grid,
-		focus)
+		focus, studio.gameEditorButton())
 	bar.Style.Gap = 6
 	return bar
+}
+
+func (studio *studio) gameEditorButton() core.Node {
+	return when(func() bool {
+		status := studio.status.Get()
+		return status.PID != 0 && !studio.paused.Get() && (status.Area.Width > 0 || !studio.config.Get().Background)
+	}, func() core.Node {
+		label := func() string {
+			if studio.activeEditor.Get() != nil {
+				return "退出编辑"
+			}
+			return "游戏内编辑"
+		}
+		entry := studio.button("", studio.openEditor, icon(lucide.Gamepad2(), 18, studio.accent),
+			when(func() bool { return studio.dimensions().Width >= 640 }, func() core.Node {
+				title := dynamic(label, 13, studio.accent)
+				title.Style.FontWeight = core.FontWeightSemibold
+				return title
+			}))
+		entry.LabelFunc = label
+		entry.Style.Background, entry.Style.Padding = studio.active, core.Symmetric(8, 10)
+		entry.Style.Hover = &core.Style{Background: studio.fill.Faded(.22)}
+		entry.Tooltip = dynamic(func() string {
+			action := "游戏内编辑"
+			if studio.activeEditor.Get() != nil {
+				action = "保存并退出编辑"
+			}
+			switch studio.editorKey.Get() {
+			case core.HotKeyTaken:
+				return action + " · Ctrl+Alt+E 已被占用"
+			case core.HotKeyRegistered:
+				return action + " · Ctrl+Alt+E"
+			}
+			return action + " · 编辑时游戏不会暂停"
+		}, 12, studio.ink)
+		return entry
+	})
 }
 
 func (studio *studio) tracks() core.Node {
@@ -427,27 +464,9 @@ func (studio *studio) tracks() core.Node {
 		}
 		return "当前频道已关闭"
 	}, 12, studio.muted)
-	footer := choose(studio.inDemo, studio.timeline, func() core.Node {
-		return row(icon(lucide.Move(), 14, studio.muted), message, gap(),
-			choose(func() bool {
-				status := studio.status.Get()
-				return status.PID != 0 && !studio.paused.Get() && (status.Area.Width > 0 || !studio.config.Get().Background)
-			}, func() core.Node {
-				entry := studio.link("游戏内编辑", lucide.Maximize2(), studio.openEditor)
-				entry.Tooltip = dynamic(func() string {
-					if studio.editorKey.Get() == core.HotKeyTaken {
-						return "Ctrl+Alt+E 已被占用，点击进入游戏内编辑"
-					}
-					return "请保持游戏窗口可见，编辑时游戏不会暂停"
-				}, 12, studio.ink)
-				entry.Children = append(entry.Children, dynamic(func() string {
-					if studio.editorKey.Get() == core.HotKeyRegistered {
-						return "Ctrl+Alt+E"
-					}
-					return ""
-				}, 12, studio.muted))
-				return entry
-			}, func() core.Node { return text("F  纯净预览     G  参考线", 12, studio.muted) }))
-	})
-	return stack(8, rail, box(core.Style{Height: core.Pt(34), JustifyContent: core.JustifyCenter}, footer))
+	hasMessage := func() bool { return studio.warning.Get() != "" || !studio.style().Enabled }
+	footer := choose(studio.inDemo, studio.timeline, func() core.Node { return message })
+	return stack(8, rail, when(func() bool { return studio.inDemo() || hasMessage() }, func() core.Node {
+		return box(core.Style{Height: core.Pt(34), JustifyContent: core.JustifyCenter}, footer)
+	}))
 }

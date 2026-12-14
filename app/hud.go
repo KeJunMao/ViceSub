@@ -327,6 +327,7 @@ func (app *application) overlay() {
 	frame := core.NewSignal(app.cx, core.WindowFrame{})
 	var panel *desktop.Window
 	editor := core.NewSignal(app.cx, (*gameEditor)(nil))
+	app.activeEditor = editor
 	app.editorKey = core.NewSignal(app.cx, desktop.HotKeyPending)
 	toggleEditor := func(fromMain bool) {
 		if active := editor.GetUntracked(); active != nil {

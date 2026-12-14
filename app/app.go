@@ -64,6 +64,7 @@ type application struct {
 	task              *core.Signal[resourceTask]
 	status            *core.Signal[live.Status]
 	openEditor        func()
+	activeEditor      *core.Signal[*gameEditor]
 	editorKey         *core.Signal[core.HotKeyState]
 	recap             sub.Recap
 	recapSize         *core.Signal[int]

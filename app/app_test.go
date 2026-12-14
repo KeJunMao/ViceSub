@@ -275,6 +275,25 @@ func TestOverlay(t *testing.T) {
 	}
 }
 
+func TestEditorLayout(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		model := newApplication(cx, false)
+		game := &gameEditor{instant: time.Now(), finish: func(bool) {}, transition: core.NewSignal(cx, dispatchFrame{})}
+		return box(core.Style{FlexGrow: 1}, scenery(), game.content(cx, model))
+	}, nsgotest.Size(1000, 640))
+	app.Find("role:adjustable 透明度")
+	for _, labels := range [][]string{{"电台", "播客", "双语歌词", "路人对白", "警用电台"}, {"实时预览", "取消", "完成"}} {
+		size := app.Find("role:button /^" + labels[0] + "$/").Bounds().Size
+		for _, label := range labels[1:] {
+			got := app.Find("role:button /^" + label + "$/").Bounds().Size
+			if delta := got.Width - size.Width; delta < -1 || delta > 1 || got.Height != size.Height {
+				t.Fatalf("%s size %v, want %v", label, got, size)
+			}
+		}
+	}
+	capture(app, "game-editor")
+}
+
 func TestGameEditor(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("simulated game window")
@@ -287,10 +306,17 @@ func TestGameEditor(t *testing.T) {
 		})
 	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}), nsgotest.Size(1220, 760))
 	status := live.Status{PID: 42, Area: win.Area{Width: 1440, Height: 810}}
+	if app.Exists("role:button 游戏内编辑") {
+		t.Fatal("editor available before connection")
+	}
+	rail := app.Find("role:button 双语歌词").Bounds()
 	status.Plays[sub.Radio] = sub.Play{Start: time.Now().Add(-time.Second), Track: &sub.Track{Duration: 30,
 		Cues: []sub.Cue{{End: 30, Chinese: "定格的节目", Source: "On air"}}}}
 	app.Post(func() { model.status.Set(status) })
 	app.Advance(100 * time.Millisecond)
+	if app.Find("role:button 双语歌词").Bounds() != rail {
+		t.Fatal("connection shifted channel buttons")
+	}
 	surfaces := len(app.Surfaces())
 	initial := model.config.GetUntracked()
 	open := func() *nsgotest.Surface {
@@ -299,6 +325,7 @@ func TestGameEditor(t *testing.T) {
 		return app.Surface("id:game-editor")
 	}
 	panel := open()
+	app.Find("role:button 退出编辑")
 	minimized := false
 	for _, request := range app.Window {
 		if request.Action == nsgotest.WindowMinimize {
@@ -315,7 +342,8 @@ func TestGameEditor(t *testing.T) {
 	}
 	stage := canvas.Bounds().Size
 	tools := panel.Find("id:game-tools").Bounds()
-	if tools.Origin.X*2+tools.Size.Width != stage.Width || tools.Origin.Y*2+tools.Size.Height != stage.Height {
+	dx, dy := tools.Origin.X*2+tools.Size.Width-stage.Width, tools.Origin.Y*2+tools.Size.Height-stage.Height
+	if dx < -1 || dx > 1 || dy < -1 || dy > 1 {
 		t.Fatalf("toolbar not centered: %+v in %+v", tools, stage)
 	}
 	panel.Drag("id:game-tools-grip", core.Point{X: 100, Y: -80})
@@ -339,14 +367,10 @@ func TestGameEditor(t *testing.T) {
 		t.Fatal("toolbar did not return to center")
 	}
 	panel.Key("1")
-	panel.Press("role:button 自动避让")
-	if panel.Find("id:game-tools").Bounds().Origin.Y < stage.Height/2 {
-		t.Fatal("automatic placement did not avoid the top subtitle")
-	}
 	panel.DragAt("id:game-stage", core.Point{X: stage.Width / 2, Y: stage.Height / 10}, core.Point{Y: stage.Height / 2})
 	panel.Find("text:/纵向 60%/")
-	if panel.Find("id:game-tools").Bounds().Origin.Y >= stage.Height/2 {
-		t.Fatal("toolbar did not move away from dragged subtitle")
+	if panel.Find("id:game-tools").Bounds() != tools {
+		t.Fatal("dragging a subtitle shifted the toolbar")
 	}
 	panel.Press("role:button 放大字号")
 	panel.Press("role:button #FFD580")
@@ -373,6 +397,15 @@ func TestGameEditor(t *testing.T) {
 		t.Fatal("cancel changed saved preferences or history")
 	}
 	panel = open()
+	panel.Focus("role:adjustable 透明度")
+	panel.Key("right")
+	panel.Key("right")
+	panel.Find("text:/^2%$/")
+	panel.Press("role:button 撤销")
+	panel.Find("text:/^0%$/")
+	panel.Focus("role:adjustable 透明度")
+	panel.Key("right")
+	panel.Find("text:/^1%$/")
 	panel.Press("role:button 放大字号")
 	panel.Press("role:button #FFD580")
 	panel.Key("down")
@@ -380,6 +413,7 @@ func TestGameEditor(t *testing.T) {
 	got := model.config.GetUntracked().Styles
 	want := initial.Styles[sub.Radio]
 	want.Size++
+	want.Transparency++
 	want.Top++
 	want.Color = "#FFD580"
 	if got[sub.Radio] != want || got[sub.Podcast] != want {
