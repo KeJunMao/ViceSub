@@ -41,6 +41,9 @@ var demoDispatch = [...]sub.Track{
 }
 
 func (studio *studio) cards(styles sub.Styles) sub.Cards {
+	if studio.game != nil {
+		return studio.game.cards(studio, styles)
+	}
 	elapsed := studio.elapsed.Get()
 	if elapsed < 0 {
 		var cards sub.Cards

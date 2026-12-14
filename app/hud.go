@@ -322,6 +322,74 @@ func (app *application) overlay() {
 	origin := time.Now()
 	frame := core.NewSignal(app.cx, core.WindowFrame{})
 	var panel *desktop.Window
+	editor := core.NewSignal(app.cx, (*gameEditor)(nil))
+	app.editorKey = core.NewSignal(app.cx, desktop.HotKeyPending)
+	toggleEditor := func(fromMain bool) {
+		if active := editor.GetUntracked(); active != nil {
+			active.finish(true)
+			return
+		}
+		status := app.status.GetUntracked()
+		if status.PID != 0 && status.Area.Width == 0 && !app.config.GetUntracked().Background {
+			status.Area = win.Locate(status.PID, true)
+		}
+		if status.PID == 0 || status.Area.Width <= 0 || status.Area.Height <= 0 || app.paused.GetUntracked() {
+			return
+		}
+		frame.Set(panelFrame(status.Area, app.cx.Env().Displays()))
+		session := &gameEditor{snapshot: status, instant: time.Now(), transition: transition}
+		session.finish = func(save bool) {
+			if editor.GetUntracked() != session {
+				return
+			}
+			if save && session.editor != nil && session.editor.dragging {
+				return
+			}
+			if save && session.window.Visible() && !app.paused.GetUntracked() && app.status.GetUntracked().PID == status.PID {
+				session.commit(app)
+			}
+			editor.Set(nil)
+			session.window.Close()
+		}
+		session.window = desktop.OpenPanel(app.cx, desktop.PanelOptions{Transparent: true, HideOnBlur: true,
+			NoAnimation: true, Frame: frame.GetUntracked()}, func(cx *core.Scope) core.Node {
+			cx.Effect(func() { desktop.SetWindowFrame(cx, frame.Get()) })
+			return session.content(cx, app)
+		})
+		if session.window == nil {
+			return
+		}
+		editor.Set(session)
+		if panel.Visible() {
+			panel.Hide()
+		}
+		if fromMain {
+			win.RaiseGame(status.PID)
+			desktop.MinimizeWindow(app.cx)
+		}
+		session.window.Focus()
+	}
+	app.openEditor = func() { toggleEditor(true) }
+	connected := core.NewMemo(app.cx, func() bool {
+		return app.status.Get().PID != 0 && !app.paused.Get()
+	})
+	editorArea := core.NewMemo(app.cx, func() win.Area {
+		status := app.status.Get()
+		if active := editor.Get(); active != nil && active.snapshot.PID == status.PID && status.Area.Width == 0 && !app.config.Get().Background {
+			return win.Locate(status.PID, true)
+		}
+		return status.Area
+	})
+	app.cx.Effect(func() {
+		if connected.Get() {
+			key := desktop.RegisterHotKey(app.cx, "ctrl+alt+e", func() {
+				if editor.GetUntracked() != nil || win.Locate(app.status.GetUntracked().PID, false).Width > 0 {
+					toggleEditor(false)
+				}
+			})
+			app.cx.Effect(func() { app.editorKey.Set(key.State()) })
+		}
+	})
 	var stop func() bool
 	var update func()
 	update = func() {
@@ -338,7 +406,15 @@ func (app *application) overlay() {
 			app.recap.Observe(now, next)
 			app.recapSize.Set(app.recap.Len())
 		}
+		active := editor.GetUntracked()
+		if active != nil && active.window.Visible() {
+			status.Area = editorArea.GetUntracked()
+		}
 		visible := status.Area.Width > 0 && status.Area.Height > 0 && !app.paused.GetUntracked()
+		if active != nil && (!visible || status.PID != active.snapshot.PID || !active.window.Visible()) {
+			active.finish(false)
+			active = nil
+		}
 		if visible {
 			frame.Set(panelFrame(status.Area, app.cx.Env().Displays()))
 		}
@@ -356,7 +432,13 @@ func (app *application) overlay() {
 		animation := motion.frame(next[sub.Police], now.Sub(origin))
 		transition.Set(animation)
 		cards.Set(next)
-		if visible && panel != nil {
+		if active != nil && active.editor != nil && active.editor.focus.GetUntracked() {
+			styles := active.editor.config.GetUntracked().Styles
+			preview := status.Plays.View(now, styles)
+			preview[sub.Police] = status.Dispatch.View(now, styles[sub.Police])
+			active.live.Set(preview)
+		}
+		if visible && panel != nil && active == nil {
 			if !panel.Visible() {
 				panel.Show()
 			}
@@ -372,6 +454,13 @@ func (app *application) overlay() {
 		}
 	}
 	app.cx.Effect(func() {
+		if active := editor.Get(); active != nil {
+			active.window.Visible()
+			if active.editor != nil {
+				active.editor.focus.Get()
+				active.editor.config.Get()
+			}
+		}
 		app.status.Get()
 		app.paused.Get()
 		app.config.Get()

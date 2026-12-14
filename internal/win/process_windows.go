@@ -70,14 +70,16 @@ var user32 = windows.NewLazySystemDLL("user32.dll")
 var getClient = user32.NewProc("GetClientRect")
 var toScreen = user32.NewProc("ClientToScreen")
 var iconic = user32.NewProc("IsIconic")
+var setWindowPos = user32.NewProc("SetWindowPos")
 
 type Area struct {
 	Left, Top, Width, Height int32
 }
 
 type search struct {
-	id   uint32
-	area Area
+	id     uint32
+	area   Area
+	handle windows.HWND
 }
 
 var enumerate = windows.NewCallback(func(handle windows.HWND, result *search) uintptr {
@@ -101,9 +103,23 @@ var enumerate = windows.NewCallback(func(handle windows.HWND, result *search) ui
 	}
 	if ok, _, _ := toScreen.Call(uintptr(handle), uintptr(unsafe.Pointer(&rect))); ok != 0 {
 		result.area = Area{rect.Left, rect.Top, rect.Right, rect.Bottom}
+		result.handle = handle
 	}
 	return 1
 })
+
+func gameWindow(pid uint32) search {
+	result := search{id: pid}
+	windows.EnumWindows(enumerate, unsafe.Pointer(&result))
+	return result
+}
+
+func RaiseGame(pid uint32) {
+	const noSize, noMove, noActivate, asyncWindowPos = 1, 2, 0x10, 0x4000
+	if handle := gameWindow(pid).handle; handle != 0 {
+		setWindowPos.Call(uintptr(handle), 0, 0, 0, 0, 0, noSize|noMove|noActivate|asyncWindowPos)
+	}
+}
 
 func Locate(pid uint32, background bool) Area {
 	if !background {
@@ -113,7 +129,5 @@ func Locate(pid uint32, background bool) Area {
 			return Area{}
 		}
 	}
-	result := search{id: pid}
-	windows.EnumWindows(enumerate, unsafe.Pointer(&result))
-	return result.area
+	return gameWindow(pid).area
 }

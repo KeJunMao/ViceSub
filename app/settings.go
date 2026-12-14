@@ -85,7 +85,7 @@ func (studio *studio) languages() core.Node {
 		studio.option("原文", func() bool { return !chinese() }, func() { studio.editStyle(func(style *sub.Style) { style.Language = "原文" }) })))
 }
 
-func (studio *studio) colors(cx *core.Scope) core.Node {
+func (studio *studio) swatches() []core.Node {
 	var items []core.Node
 	for _, hex := range []string{"#FFFFFF", "#FFD580", "#FF91BC", "#D9B1FF", "#9BBEFF", "#73F2D0"} {
 		swatch := studio.button(hex, func() { studio.editStyle(func(style *sub.Style) { style.Color = hex }) })
@@ -94,6 +94,14 @@ func (studio *studio) colors(cx *core.Scope) core.Node {
 			Background: tint(hex), BorderColor: ink.Faded(.16), Hover: &core.Style{Transform: core.Transform{Scale: 1.1}},
 			Selected:     &core.Style{Shadows: []core.BoxShadow{core.Ring(2, studio.panel), core.Ring(4, studio.fill)}},
 			FocusVisible: &core.Style{Shadows: []core.BoxShadow{core.Ring(3, studio.muted)}}}
+		items = append(items, swatch)
+	}
+	return items
+}
+
+func (studio *studio) colors(cx *core.Scope) core.Node {
+	var items []core.Node
+	for _, swatch := range studio.swatches() {
 		items = append(items, swatch, gap())
 	}
 	pick := studio.tool("屏幕取色", lucide.Pipette(), func() {

@@ -63,6 +63,8 @@ type application struct {
 	paused            *core.Signal[bool]
 	task              *core.Signal[resourceTask]
 	status            *core.Signal[live.Status]
+	openEditor        func()
+	editorKey         *core.Signal[core.HotKeyState]
 	recap             sub.Recap
 	recapSize         *core.Signal[int]
 	recapPID          uint32

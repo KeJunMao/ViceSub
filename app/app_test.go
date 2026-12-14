@@ -275,6 +275,137 @@ func TestOverlay(t *testing.T) {
 	}
 }
 
+func TestGameEditor(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("simulated game window")
+	}
+	var model *application
+	app := nsgotest.StartApp(t, func(root *core.Scope) {
+		root.SetMainView(func(cx *core.Scope) core.Node {
+			model = newApplication(cx, false)
+			return model.layout()
+		})
+	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}), nsgotest.Size(1220, 760))
+	status := live.Status{PID: 42, Area: win.Area{Width: 1440, Height: 810}}
+	status.Plays[sub.Radio] = sub.Play{Start: time.Now().Add(-time.Second), Track: &sub.Track{Duration: 30,
+		Cues: []sub.Cue{{End: 30, Chinese: "定格的节目", Source: "On air"}}}}
+	app.Post(func() { model.status.Set(status) })
+	app.Advance(100 * time.Millisecond)
+	surfaces := len(app.Surfaces())
+	initial := model.config.GetUntracked()
+	open := func() *nsgotest.Surface {
+		app.Press("role:button 游戏内编辑")
+		app.Advance(50 * time.Millisecond)
+		return app.Surface("id:game-editor")
+	}
+	panel := open()
+	minimized := false
+	for _, request := range app.Window {
+		if request.Action == nsgotest.WindowMinimize {
+			minimized = true
+		}
+	}
+	if !minimized {
+		t.Fatal("opening editor from the canvas did not minimize the main window")
+	}
+	panel.Find("text:/定格/")
+	canvas := panel.Find("id:game-stage")
+	if !panel.Config().Transparent || canvas.Style.Background != 0 {
+		t.Fatal("editor must leave the game visible behind subtitles")
+	}
+	stage := canvas.Bounds().Size
+	tools := panel.Find("id:game-tools").Bounds()
+	if tools.Origin.X*2+tools.Size.Width != stage.Width || tools.Origin.Y*2+tools.Size.Height != stage.Height {
+		t.Fatalf("toolbar not centered: %+v in %+v", tools, stage)
+	}
+	panel.Drag("id:game-tools-grip", core.Point{X: 100, Y: -80})
+	moved := panel.Find("id:game-tools").Bounds()
+	if moved.Origin.X != tools.Origin.X+100 || moved.Origin.Y != tools.Origin.Y-80 {
+		t.Fatalf("toolbar did not follow grip: %+v -> %+v", tools, moved)
+	}
+	panel.Press("role:button 路人对白")
+	panel.Key("f")
+	panel.Key("f")
+	if panel.Find("id:game-tools").Bounds() != moved {
+		t.Fatal("toolbar moved after channel change or preview")
+	}
+	panel.Drag("id:game-tools-grip", core.Point{X: stage.Width, Y: stage.Height})
+	edge := panel.Find("id:game-tools").Bounds()
+	if edge.Origin.X+edge.Size.Width != stage.Width || edge.Origin.Y+edge.Size.Height != stage.Height {
+		t.Fatalf("toolbar did not stop at window edge: %+v in %+v", edge, stage)
+	}
+	panel.Press("role:button 面板居中")
+	if panel.Find("id:game-tools").Bounds() != tools {
+		t.Fatal("toolbar did not return to center")
+	}
+	panel.Key("1")
+	panel.Press("role:button 自动避让")
+	if panel.Find("id:game-tools").Bounds().Origin.Y < stage.Height/2 {
+		t.Fatal("automatic placement did not avoid the top subtitle")
+	}
+	panel.DragAt("id:game-stage", core.Point{X: stage.Width / 2, Y: stage.Height / 10}, core.Point{Y: stage.Height / 2})
+	panel.Find("text:/纵向 60%/")
+	if panel.Find("id:game-tools").Bounds().Origin.Y >= stage.Height/2 {
+		t.Fatal("toolbar did not move away from dragged subtitle")
+	}
+	panel.Press("role:button 放大字号")
+	panel.Press("role:button #FFD580")
+	panel.Press("role:button 切换字幕语言")
+	panel.Find("label:/On air/")
+	panel.Press("role:button 撤销")
+	if panel.Exists("label:/On air/") {
+		t.Fatal("draft undo did not restore the original language")
+	}
+	panel.Press("role:button 重做")
+	panel.Key("down")
+	panel.Key("f")
+	app.Advance(50 * time.Millisecond)
+	panel.Find("label:/On air/")
+	if panel.Exists("label:/海风渐起/") {
+		t.Fatal("live preview included sample subtitles")
+	}
+	if panel.Exists("id:game-tools") || model.config.GetUntracked() != initial {
+		t.Fatal("preview leaked controls or saved the draft")
+	}
+	panel.Key("escape")
+	panel.Press("role:button 取消")
+	if model.config.GetUntracked() != initial || model.history.CanUndo() {
+		t.Fatal("cancel changed saved preferences or history")
+	}
+	panel = open()
+	panel.Press("role:button 放大字号")
+	panel.Press("role:button #FFD580")
+	panel.Key("down")
+	panel.Press("role:button 完成")
+	got := model.config.GetUntracked().Styles
+	want := initial.Styles[sub.Radio]
+	want.Size++
+	want.Top++
+	want.Color = "#FFD580"
+	if got[sub.Radio] != want || got[sub.Podcast] != want {
+		t.Fatalf("unexpected styles %+v, want %+v", got, want)
+	}
+	raw, _ := app.Storage().GetItem("studio")
+	var saved preferences
+	if err := json.Unmarshal([]byte(raw), &saved); err != nil || saved.Styles != got {
+		t.Fatalf("saved game styles differ from preview: %v", err)
+	}
+	app.Press("role:button 撤销")
+	if model.config.GetUntracked() != initial {
+		t.Fatal("session did not undo as one edit")
+	}
+	panel = open()
+	panel.Press("role:button 放大字号")
+	app.Post(func() { model.status.Set(live.Status{}) })
+	app.Advance(100 * time.Millisecond)
+	if model.config.GetUntracked() != initial {
+		t.Fatal("disconnect committed draft")
+	}
+	if len(app.Surfaces()) != surfaces {
+		t.Fatal("disconnect left editor window open")
+	}
+}
+
 func TestInterface(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, false) }, nsgotest.Size(1020, 755))
 	capture(app, "dashboard")

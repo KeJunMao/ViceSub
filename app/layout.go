@@ -133,7 +133,7 @@ func (view view) preferences(cx *core.Scope) core.Node {
 			view.link("GitHub", lucide.ExternalLink(), view.openReleases)))
 }
 
-func (view view) workspace(cx *core.Scope) core.Node {
+func (view view) newStudio(cx *core.Scope, escape func()) *studio {
 	editor := &studio{view: view, scope: cx, elapsed: core.NewSignal(cx, -time.Second),
 		running: core.NewSignal(cx, false), dragOver: core.NewSignal(cx, false),
 		focus: core.NewSignal(cx, false), warning: core.NewSignal(cx, ""),
@@ -146,7 +146,11 @@ func (view view) workspace(cx *core.Scope) core.Node {
 			editor.pan(core.PanEvent{Phase: core.GestureCancelled})
 			return
 		}
-		editor.focus.Set(false)
+		if editor.focus.GetUntracked() || escape == nil {
+			editor.focus.Set(false)
+		} else {
+			escape()
+		}
 	})
 	cx.OnKey("f", func() {
 		if !editor.dragging {
@@ -154,7 +158,6 @@ func (view view) workspace(cx *core.Scope) core.Node {
 		}
 	})
 	cx.OnKey("g", func() { editor.grid.Set(!editor.grid.GetUntracked()) })
-	cx.OnKey("p", editor.toggleDemo)
 	for key, delta := range map[string][2]int{"left": {-1, 0}, "right": {1, 0}, "up": {0, -1}, "down": {0, 1}} {
 		cx.OnKey(key, func() {
 			if !editor.focus.GetUntracked() && !editor.dragging {
@@ -167,6 +170,12 @@ func (view view) workspace(cx *core.Scope) core.Node {
 	for index, kind := range channels {
 		cx.OnKey(fmt.Sprint(index+1), func() { editor.selectTrack(kind) })
 	}
+	return editor
+}
+
+func (view view) workspace(cx *core.Scope) core.Node {
+	editor := view.newStudio(cx, nil)
+	cx.OnKey("p", editor.toggleDemo)
 	return box(core.Style{FlexGrow: 1},
 		when(editor.editing, editor.header),
 		box(core.Style{Direction: core.Row, FlexGrow: 1, FlexBasis: core.Pt(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 20},
@@ -415,7 +424,25 @@ func (studio *studio) tracks() core.Node {
 	}, 12, studio.muted)
 	footer := choose(studio.inDemo, studio.timeline, func() core.Node {
 		return row(icon(lucide.Move(), 14, studio.muted), message, gap(),
-			text("F  纯净预览     G  参考线", 12, studio.muted))
+			choose(func() bool {
+				status := studio.status.Get()
+				return status.PID != 0 && !studio.paused.Get() && (status.Area.Width > 0 || !studio.config.Get().Background)
+			}, func() core.Node {
+				entry := studio.link("游戏内编辑", lucide.Maximize2(), studio.openEditor)
+				entry.Tooltip = dynamic(func() string {
+					if studio.editorKey.Get() == core.HotKeyTaken {
+						return "Ctrl+Alt+E 已被占用，点击进入游戏内编辑"
+					}
+					return "请保持游戏窗口可见，编辑时游戏不会暂停"
+				}, 12, studio.ink)
+				entry.Children = append(entry.Children, dynamic(func() string {
+					if studio.editorKey.Get() == core.HotKeyRegistered {
+						return "Ctrl+Alt+E"
+					}
+					return ""
+				}, 12, studio.muted))
+				return entry
+			}, func() core.Node { return text("F  纯净预览     G  参考线", 12, studio.muted) }))
 	})
 	return stack(8, rail, box(core.Style{Height: core.Pt(34), JustifyContent: core.JustifyCenter}, footer))
 }

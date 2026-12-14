@@ -13,6 +13,7 @@ import (
 
 type studio struct {
 	view
+	game         *gameEditor
 	scope        *core.Scope
 	warning      *core.Signal[string]
 	dragOver     *core.Signal[bool]
@@ -106,6 +107,14 @@ func (studio *studio) selectChannel(kind sub.Kind) {
 	}
 	studio.history.Break()
 	studio.kind.Set(kind)
+}
+
+func (studio *studio) edit(change func(*preferences)) {
+	if studio.game != nil {
+		studio.update(change)
+		return
+	}
+	studio.application.edit(change)
 }
 
 func (studio *studio) editStyle(change func(*sub.Style)) {
@@ -303,6 +312,9 @@ func (studio *studio) draw(draw *core.Drawing, bounds core.Size) {
 		draw.Restore()
 	}
 	scale := min(width/1600, height/900)
+	if studio.game != nil {
+		scale = 1
+	}
 	logical := core.Size{Width: core.Points(width / scale), Height: core.Points(height / scale)}
 	cards := studio.cards(styles)
 	elapsed := studio.elapsed.Get()
@@ -310,6 +322,9 @@ func (studio *studio) draw(draw *core.Drawing, bounds core.Size) {
 		elapsed = -time.Second
 	}
 	motion := studio.dispatch.frame(cards[sub.Police], elapsed)
+	if studio.game != nil && focus {
+		motion = studio.game.transition.Get()
+	}
 	studio.frames = [sub.Count]captionBox{}
 	paint := func(kind sub.Kind) {
 		style := styles[kind]
@@ -322,12 +337,12 @@ func (studio *studio) draw(draw *core.Drawing, bounds core.Size) {
 		studio.frames[kind] = captionBox{rect.left * scale, rect.top * scale, rect.width * scale, rect.height * scale}
 	}
 	for kind := range sub.Count {
-		if kind != selected {
+		if kind != selected || focus {
 			paint(kind)
 		}
 	}
-	paint(selected)
 	if !focus {
+		paint(selected)
 		if hovered := studio.hover.Get(); hovered < sub.Count && hovered != selected && studio.frames[hovered].width > 0 {
 			studio.frames[hovered].outline(draw, white, false)
 		}
@@ -402,6 +417,17 @@ func (studio *studio) pan(event core.PanEvent) {
 	}
 }
 
+func (studio *studio) captionLabels() string {
+	var labels []string
+	styles := studio.config.Get().Styles
+	for kind, card := range studio.cards(styles) {
+		if styles[kind].Enabled && card.Opacity > 0 {
+			labels = append(labels, captionLabel(sub.Kind(kind), styles[kind], card))
+		}
+	}
+	return strings.Join(labels, "\n")
+}
+
 func (studio *studio) stage() core.Node {
 	image := scenery()
 	image.Source = core.ImageSource{}
@@ -413,16 +439,7 @@ func (studio *studio) stage() core.Node {
 		}
 	}
 	layer := core.Canvas{Style: core.Style{Position: core.Absolute, Width: core.Pct(100), Height: core.Pct(100)},
-		Draw: studio.draw, LabelFunc: func() string {
-			var labels []string
-			styles := studio.config.Get().Styles
-			for kind, card := range studio.cards(styles) {
-				if styles[kind].Enabled && card.Opacity > 0 {
-					labels = append(labels, captionLabel(sub.Kind(kind), styles[kind], card))
-				}
-			}
-			return strings.Join(labels, "\n")
-		}}
+		Draw: studio.draw, LabelFunc: studio.captionLabels}
 	return core.View{TestID: "preview", Ref: &studio.stageRef, StyleFunc: func() core.Style {
 		size := studio.dimensions()
 		style := core.Style{Width: core.Pt(size.Width), Height: core.Pt(size.Height), CornerRadius: 16, AlignSelf: core.AlignCenter,
