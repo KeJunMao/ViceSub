@@ -181,10 +181,17 @@ func (view view) workspace(cx *core.Scope) core.Node {
 	return box(core.Style{FlexGrow: 1},
 		when(editor.editing, editor.header),
 		box(core.Style{Direction: core.Row, FlexGrow: 1, FlexBasis: core.Pt(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 20},
-			core.View{StyleFunc: func() core.Style {
-				return core.Style{Width: core.Pt(max(506, editor.dimensions().Width)), Gap: 14}
+			core.View{TestID: "canvas-panel", StyleFunc: func() core.Style {
+				if !editor.editing() {
+					return core.Style{Width: core.Pt(editor.dimensions().Width), Height: core.Pt(editor.dimensions().Height)}
+				}
+				return core.Style{Width: core.Pt(max(506, editor.dimensions().Width) + 32), Height: core.Pt(editor.panelHeight()),
+					Padding: core.All(15), Gap: 12, CornerRadius: 19, Background: editor.panel, BorderWidth: 1,
+					BorderColor: editor.line, Shadows: shadow(14, 4, editor.shadow)}
 			}, Children: []core.Node{
-				when(editor.editing, editor.toolbar), editor.stage(), when(editor.editing, editor.tracks),
+				when(editor.editing, editor.toolbar),
+				box(core.Style{FlexGrow: 1, JustifyContent: core.JustifyCenter}, editor.stage()),
+				when(editor.editing, editor.tracks),
 			}},
 			core.Show{When: editor.editing, Then: editor.inspector}),
 		when(editor.focus.Get, func() core.Node {
@@ -201,6 +208,10 @@ func (view view) workspace(cx *core.Scope) core.Node {
 
 func (studio *studio) editing() bool { return !studio.focus.Get() }
 
+func (studio *studio) panelHeight() core.Points {
+	return min(studio.scope.Env().Window().Height-100, max(510, studio.dimensions().Height+180))
+}
+
 func (studio *studio) sidebarWidth() core.Points {
 	if studio.scope.Env().Window().Width < 1000 {
 		return 260
@@ -213,7 +224,7 @@ func (studio *studio) dimensions() core.Size {
 	width, height := window.Width-48, window.Height-74
 	ratio := studio.ratio()
 	if studio.editing() {
-		width, height = width-studio.sidebarWidth()-20, window.Height-270
+		width, height = width-studio.sidebarWidth()-52, window.Height-280
 	}
 	width = max(1, min(width, height*ratio))
 	return core.Size{Width: width, Height: width / ratio}
@@ -362,6 +373,9 @@ func (studio *studio) toolbar() core.Node {
 	redo.Disabled = func() bool { return !studio.history.CanRedo() }
 	grid := studio.tool("参考线", lucide.Grid3x3(), func() { studio.grid.Set(!studio.grid.GetUntracked()) })
 	grid.Selected = studio.grid.Get
+	grid.Tooltip = text("参考线 · G", 12, studio.ink)
+	focus := studio.tool("纯净预览", lucide.Maximize2(), func() { studio.focus.Set(true) })
+	focus.Tooltip = text("纯净预览 · F", 12, studio.ink)
 	add := studio.tool("使用游戏截图", lucide.ImagePlus(), studio.pickScene)
 	add.Tooltip = text("选择截图，或直接拖入画布", 12, studio.ink)
 	add.Selected = func() bool { return studio.scene.Get() == 2 }
@@ -370,19 +384,11 @@ func (studio *studio) toolbar() core.Node {
 	}, func() core.Node {
 		return studio.link("试播", lucide.Play(), studio.toggleDemo)
 	})
-	bar := row(studio.title("字幕画布", 17), when(func() bool { return studio.dimensions().Width >= 580 }, func() core.Node {
-		return dynamic(func() string {
-			if studio.scene.Get() == 2 {
-				return "截图比例"
-			}
-			if studio.status.Get().Area.Width > 0 {
-				return "游戏比例"
-			}
-			return "16:9"
-		}, 12, studio.muted)
+	bar := row(studio.title("字幕画布", 17), when(func() bool { return studio.scene.Get() == 2 && studio.dimensions().Width >= 580 }, func() core.Node {
+		return text("截图比例", 12, studio.muted)
 	}), play, gap(), row(scenes...), add,
 		box(core.Style{Width: core.Pt(1), Height: core.Pt(18), Background: studio.line}), undo, redo, grid,
-		studio.tool("纯净预览", lucide.Maximize2(), func() { studio.focus.Set(true) }))
+		focus)
 	bar.Style.Gap = 6
 	return bar
 }
@@ -408,7 +414,7 @@ func (studio *studio) tracks() core.Node {
 			}))
 		button.Selected = func() bool { return channelFor(studio.kind.Get()) == kind }
 		button.Style.FlexGrow, button.Style.FlexBasis, button.Style.Padding = 1, core.Pt(0), core.Symmetric(13, 2)
-		button.Style.Background, button.Style.CornerRadius = studio.panel, 12
+		button.Style.Background, button.Style.CornerRadius = studio.inset, 12
 		button.Style.Selected = &core.Style{Background: channelColor(kind).Faded(.15),
 			Shadows: []core.BoxShadow{core.Ring(1, channelColor(kind).Faded(.78))}}
 		tracks = append(tracks, button)
@@ -419,10 +425,7 @@ func (studio *studio) tracks() core.Node {
 		if studio.warning.Get() != "" {
 			return studio.warning.Get()
 		}
-		if !studio.style().Enabled {
-			return "这个频道已关闭。打开右侧开关即可显示字幕。"
-		}
-		return "拖动字幕定位，拖动四角调整字号"
+		return "当前频道已关闭"
 	}, 12, studio.muted)
 	footer := choose(studio.inDemo, studio.timeline, func() core.Node {
 		return row(icon(lucide.Move(), 14, studio.muted), message, gap(),

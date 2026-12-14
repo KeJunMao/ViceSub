@@ -121,17 +121,34 @@ func (studio *studio) colors(cx *core.Scope) core.Node {
 
 func (studio *studio) slider(label, unit string, low, high, step float64, field func(*sub.Style) *int) core.Node {
 	read := func() int { style := studio.style(); return *field(&style) }
-	return stack(5, row(strong(label, 13, studio.ink), gap(),
-		dynamic(func() string { return strconv.Itoa(read()) + unit }, 13, studio.muted)),
-		ui.Slider{Label: label, Min: low, Max: high, Step: step,
-			Value: func() float64 { return float64(read()) },
-			OnChange: func(value float64) {
-				if studio.lastSlider != label {
-					studio.history.Break()
-					studio.lastSlider = label
-				}
-				studio.editSlider(styleChange(studio.kind.GetUntracked(), func(style *sub.Style) { *field(style) = int(value) }))
-			}})
+	name := strong(label, 13, studio.ink)
+	value := dynamic(func() string { return strconv.Itoa(read()) + unit }, 13, studio.muted)
+	slider := ui.Slider{Label: label, Min: low, Max: high, Step: step,
+		Value: func() float64 { return float64(read()) },
+		OnChange: func(value float64) {
+			if studio.lastSlider != label {
+				studio.history.Break()
+				studio.lastSlider = label
+			}
+			studio.editSlider(styleChange(studio.kind.GetUntracked(), func(style *sub.Style) { *field(style) = int(value) }))
+		}}
+	return choose(func() bool { return studio.panelHeight() >= 600 }, func() core.Node {
+		return stack(5, row(name, gap(), value), slider)
+	}, func() core.Node {
+		title, number, compact := name, value, slider
+		title.Style.Width = core.Pt(54)
+		if label == "末句额外停留" {
+			title.Style.Width = core.Pt(80)
+		}
+		number.Style.Width, number.Style.TextAlign = core.Pt(48), core.TextAlignRight
+		if unit == " ms" {
+			number.Style.Width = core.Pt(65)
+		}
+		compact.Style = core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)}
+		control := row(title, compact, number)
+		control.Style.Gap = 6
+		return control
+	})
 }
 
 func (studio *studio) placement() core.Node {
@@ -186,46 +203,54 @@ func (studio *studio) placement() core.Node {
 }
 
 func (studio *studio) inspector(cx *core.Scope) core.Node {
-	var headers []core.Node
-	for kind := range sub.Count {
-		headers = append(headers, when(func() bool { return studio.kind.Get() == kind }, func() core.Node {
-			return row(studio.channelIcon(channelFor(kind)), studio.title(channelName(kind), 17), gap(),
-				ui.Switch{TestID: fmt.Sprintf("channel-%d", kind), Label: "启用" + sub.Names[kind],
-					Checked:  func() bool { return studio.style().Enabled },
-					OnChange: func(on bool) { studio.editStyle(func(style *sub.Style) { style.Enabled = on }) }})
-		}))
-	}
-	reset := studio.link("恢复默认", lucide.RotateCcw(), func() {
+	reset := studio.tool("恢复默认", lucide.RotateCcw(), func() {
 		studio.editStyle(func(style *sub.Style) {
 			enabled := style.Enabled
 			*style = sub.Defaults()[studio.kind.GetUntracked()]
 			style.Enabled = enabled
 		})
 	})
-	timing := stack(5, studio.slider("时间偏移", " ms", -2000, 2000, 25, func(style *sub.Style) *int { return &style.Offset }),
-		row(text("提前", 11, studio.muted), gap(), text("延后", 11, studio.muted)))
+	reset.Children = []core.Node{icon(lucide.RotateCcw(), 16, studio.muted)}
+	reset.Tooltip = text("恢复当前频道默认样式", 12, studio.ink)
+	reset.Disabled = func() bool {
+		style := studio.style()
+		defaults := sub.Defaults()[studio.kind.Get()]
+		defaults.Enabled = style.Enabled
+		return style == defaults
+	}
+	var headers []core.Node
+	for kind := range sub.Count {
+		headers = append(headers, when(func() bool { return studio.kind.Get() == kind }, func() core.Node {
+			header := row(studio.channelIcon(channelFor(kind)), studio.title(channelName(kind), 17), gap(), reset,
+				ui.Switch{TestID: fmt.Sprintf("channel-%d", kind), Label: "启用" + sub.Names[kind],
+					Checked:  func() bool { return studio.style().Enabled },
+					OnChange: func(on bool) { studio.editStyle(func(style *sub.Style) { style.Enabled = on }) }})
+			header.Style.Gap = 8
+			return header
+		}))
+	}
 	controls := stack(16, box(core.Style{}, headers...),
 		when(func() bool { return channelFor(studio.kind.Get()) == sub.Radio }, studio.programs),
 		studio.divider(), studio.languages(), studio.colors(cx),
 		studio.slider("字号", " pt", 14, 48, 1, func(style *sub.Style) *int { return &style.Size }),
 		studio.slider("透明度", "%", 0, 100, 1, func(style *sub.Style) *int { return &style.Transparency }),
-		studio.divider(), studio.placement(), timing,
+		studio.divider(), studio.placement(),
+		studio.slider("时间偏移", " ms", -2000, 2000, 25, func(style *sub.Style) *int { return &style.Offset }),
 		when(func() bool { return studio.kind.Get() == sub.Police }, func() core.Node {
 			return studio.slider("末句额外停留", " 秒", 0, 20, 1, func(style *sub.Style) *int { return &style.ExtraSeconds })
-		}), studio.divider(), row(text("自动保存", 12, studio.muted), gap(), reset))
+		}))
 	controls.StyleFunc = func() core.Style {
 		spacing := core.Points(16)
 		if studio.kind.Get() == sub.Police || channelFor(studio.kind.Get()) == sub.Radio {
 			spacing = 12
 		}
-		if cx.Env().Window().Height < 700 {
+		if studio.panelHeight() < 550 && (studio.kind.Get() == sub.Police || channelFor(studio.kind.Get()) == sub.Radio) {
 			spacing = 9
 		}
 		return core.Style{Gap: spacing, Padding: core.Symmetric(spacing+3, 18)}
 	}
-	return core.View{StyleFunc: func() core.Style {
-		return core.Style{Width: core.Pt(studio.sidebarWidth()), Height: core.Pt(min(studio.scope.Env().Window().Height-108,
-			max(624, studio.dimensions().Height+141))), CornerRadius: 19, BorderWidth: 1, BorderColor: studio.line,
+	return core.View{TestID: "inspector-panel", StyleFunc: func() core.Style {
+		return core.Style{Width: core.Pt(studio.sidebarWidth()), Height: core.Pt(studio.panelHeight()), CornerRadius: 19, BorderWidth: 1, BorderColor: studio.line,
 			Background: studio.panel, Overflow: core.Hidden, Shadows: shadow(14, 4, studio.shadow)}
 	}, Children: []core.Node{core.Scroll{Style: core.Style{FlexGrow: 1}, Children: []core.Node{controls}}}}
 }

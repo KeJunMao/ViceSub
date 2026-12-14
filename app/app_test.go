@@ -462,6 +462,12 @@ func TestInterface(t *testing.T) {
 
 func TestCanvas(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, false) }, nsgotest.Size(1220, 760))
+	capture(app, "workspace")
+	canvas := app.Find("id:canvas-panel").Bounds()
+	inspector := app.Find("id:inspector-panel").Bounds()
+	if canvas.Origin.Y != inspector.Origin.Y || canvas.Size.Height != inspector.Size.Height {
+		t.Fatal("misaligned panels", canvas, inspector)
+	}
 	stage := app.Find("id:preview").Bounds().Size
 	if delta := stage.Width*9 - stage.Height*16; delta < -12 || delta > 12 {
 		t.Fatal("wrong aspect ratio", stage)
@@ -579,7 +585,10 @@ func TestCanvas(t *testing.T) {
 			t.Fatal("expected the captured aspect ratio", size)
 		}
 		app.Press("role:button 霓虹街景")
-		app.Find("text:16:9")
+		size = app.Find("id:preview").Bounds().Size
+		if delta := size.Width - size.Height*16/9; delta < -2 || delta > 2 {
+			t.Fatal("expected restored scene aspect ratio", size)
+		}
 	}
 }
 
