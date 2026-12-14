@@ -17,7 +17,21 @@ go tool nsgo dev
 
 ## 提交改动
 
-每个 PR 聚焦一个问题，说明复现步骤和验证结果。界面改动请附截图。提交前从根目录运行以下检查。
+每个 PR 聚焦一个问题，说明复现步骤和验证结果。界面改动请附截图。
+
+提交标题遵循 Conventional Commits，格式为 `type(scope): 中文描述`。类型和作用域使用小写英文，作用域可省略。冒号后留一个空格。不同用途的改动分开提交，合并为单个提交时也请按此格式填写最终标题。
+
+| 类型 | 更新说明 | 示例 |
+| --- | --- | --- |
+| `feat` | ✨ 新增功能 | `feat(recap): 支持搜索本次游戏字幕` |
+| `fix` | 🐛 问题修复 | `fix(overlay): 避免字幕切换时游戏画面闪烁` |
+| `perf` | ⚡ 性能优化 | `perf(audio): 降低音频匹配时的 CPU 占用` |
+| `refactor` | ♻️ 重构优化 | `refactor(resource): 简化资源库下载流程` |
+| `docs`、`ci`、`build`、`test`、`chore` | 不展示 | `chore(release): 发布 v0.2.14` |
+
+更新说明直接使用标题中的中文描述。请把用户能感知的变化写在标题里，技术细节放在正文中。
+
+提交前从根目录运行以下检查。
 
 ```powershell
 gofmt -w app internal
@@ -42,7 +56,9 @@ go test -count=1 ./internal/sub ./app
 
 [Windows 工作流](.github/workflows/windows.yml) 会在推送和 PR 时测试并打包。更新 [app/nsgo.yaml](app/nsgo.yaml) 中的版本号，推送同版本的 `vX.Y.Z` 标签即可发布 GitHub Release。
 
-Windows 正式版通过 WinSparkle 更新。`updates.automatic` 保持关闭，由 ViceSub 安排静默检查。`release.github` 和 `internal/update` 中的仓库地址应保持一致。标签构建会提取上次发布以来最近 20 条非合并提交的标题作为更新说明，发布安装包、`.sha256` 和 `appcast-windows_x64.xml`。发布前会检查版本、安装包地址、大小、校验和与 Ed25519 签名。普通构建及 PR 不需要私钥。
+标签构建使用 git-cliff 和 [cliff.toml](cliff.toml) 汇总上一个 `vX.Y.Z` 标签至当前标签的提交，跳过合并提交和表中的维护类型，未分类的旧标题归入「📌 其他更新」。没有可展示条目时使用产品名和版本号。GitHub Release 和应用内更新共用生成的 `notes.md`。本地安装 git-cliff 2.14.2 后，可在仓库根目录运行 `git cliff --unreleased` 预览未发布的提交，或在版本标签上运行 `git cliff --current` 查看该版说明。
+
+Windows 正式版通过 WinSparkle 更新。`updates.automatic` 保持关闭，由 ViceSub 安排静默检查。`release.github` 和 `internal/update` 中的仓库地址应保持一致。工作流发布安装包、`.sha256` 和 `appcast-windows_x64.xml`。发布前会检查版本、安装包地址、大小、校验和与 Ed25519 签名。普通构建及 PR 不需要私钥。
 
 发布私钥保存在 Actions Secret `NSGO_UPDATES_KEY`，公钥由 `updates.key` 固定。独立发行时用 `go tool nsgo keygen` 创建自己的密钥对，备份私钥并仅将公钥提交到仓库。更换公钥会影响已安装版本的验签，请勿在每次发布时重新生成。更新签名与 Windows Authenticode 代码签名相互独立。
 
