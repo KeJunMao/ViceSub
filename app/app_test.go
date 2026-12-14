@@ -438,6 +438,8 @@ func TestInterface(t *testing.T) {
 	capture(app, "setup")
 	app.Press("role:button 关闭")
 	app.Press("role:button 正在准备")
+	app.Find("id:process-list")
+	capture(app, "connection-list")
 	app.Type("id:process", "test-player")
 	app.Find("text:没有匹配的进程")
 	capture(app, "connection")
@@ -446,7 +448,16 @@ func TestInterface(t *testing.T) {
 	app.Find("text:test-player.exe")
 	app.Press("role:button 使用默认进程")
 	app.Press("role:button 正在准备")
-	app.Find("text:vodka.exe")
+	if got := app.Find("id:connection-target").Text; got != defaultProcess {
+		t.Fatal(got)
+	}
+	for _, name := range []string{"larp.exe", "victory.exe", "darner.exe", "xsemu.exe", "vodka.exe"} {
+		app.Press("role:button 自动连接 " + name)
+		app.Press("role:button 正在准备")
+		if got := app.Find("id:connection-target").Text; got != name {
+			t.Fatalf("selected %s, got %s", name, got)
+		}
+	}
 }
 
 func TestCanvas(t *testing.T) {

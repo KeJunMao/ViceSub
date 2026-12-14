@@ -34,7 +34,7 @@ func (view view) dialog(id int, title string, height core.Points, render func(*c
 		}
 		width := core.Points(686)
 		closeButton := view.tool("关闭", lucide.X(), back)
-		if id == options || id == updateDetails {
+		if id == options || id == updateDetails || id == processes {
 			width = 566
 			closeButton.Style.Background = view.inset
 			closeButton.Style.CornerRadius = 17
@@ -44,6 +44,8 @@ func (view view) dialog(id int, title string, height core.Points, render func(*c
 		header := row(view.title(title, 22), gap(), closeButton)
 		content := render(cx)
 		switch id {
+		case processes:
+			width = 560
 		case resources:
 			header = view.libraryHeader(title)
 		case recapPage:

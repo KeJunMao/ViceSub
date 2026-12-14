@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,6 +18,23 @@ func (view view) selectProcess(name string, pid uint32) {
 	view.page.Set(home)
 }
 
+func (view view) processPresets() core.Node {
+	var buttons []core.Node
+	for _, name := range []string{defaultProcess, "larp.exe", "victory.exe", "darner.exe", "xsemu.exe"} {
+		selected := func() bool { return strings.EqualFold(view.config.Get().Process, name) }
+		button := view.option(name, selected, func() { view.selectProcess(name, 0) })
+		button.Label = "自动连接 " + name
+		button.Style.Padding = core.Symmetric(9, 2)
+		button.Style.Background = view.panel
+		button.Style.Hover = &core.Style{Background: view.inset}
+		button.Style.Selected = &core.Style{Background: view.active, Shadows: []core.BoxShadow{core.Ring(1, view.fill.Faded(.6))}}
+		buttons = append(buttons, button)
+	}
+	presets := row(buttons...)
+	presets.Style.Gap = 7
+	return stack(8, strong("常用进程", 14, view.ink), presets)
+}
+
 func (view view) picker(cx *core.Scope) core.Node {
 	search := core.NewSignal(cx, "")
 	processes := core.NewSignal(cx, &[]win.Process{})
@@ -28,6 +46,17 @@ func (view view) picker(cx *core.Scope) core.Node {
 			return
 		}
 		warning.Set("")
+		target, pid := view.config.GetUntracked().Process, view.status.GetUntracked().PID
+		priority := func(proc win.Process) int {
+			if proc.ID == pid {
+				return 0
+			}
+			if strings.EqualFold(proc.Name, target) {
+				return 1
+			}
+			return 2
+		}
+		slices.SortStableFunc(all, func(left, right win.Process) int { return priority(left) - priority(right) })
 		processes.Set(&all)
 	}
 	refresh()
@@ -46,6 +75,9 @@ func (view view) picker(cx *core.Scope) core.Node {
 	})
 	apply := func() {
 		input := strings.TrimSpace(search.GetUntracked())
+		if input == "" {
+			return
+		}
 		if pid, err := strconv.ParseUint(input, 10, 32); err == nil {
 			for _, proc := range *processes.GetUntracked() {
 				if proc.ID == uint32(pid) {
@@ -66,28 +98,55 @@ func (view view) picker(cx *core.Scope) core.Node {
 		}
 		view.selectProcess(name, 0)
 	}
-	field := view.field("process", "搜索进程", "输入进程名或 PID", search.Get, func(value string) {
+	field := view.field("process", "搜索进程", "搜索进程名或 PID", search.Get, func(value string) {
 		warning.Set("")
 		search.Set(value)
 	})
 	field.OnSubmit = func(string) { apply() }
-	current := view.card(row(icon(lucide.Gamepad2(), 26, view.accent),
-		flexible(view.title("自动连接", 15), dynamic(func() string { return view.config.Get().Process }, 14, view.muted)),
-		view.link("使用默认进程", lucide.RotateCcw(), func() { view.selectProcess(defaultProcess, 0) })),
-		view.divider(), dynamic(func() string {
-			status := view.status.Get()
-			if status.PID != 0 || strings.Contains(status.Message, "重试") {
-				return status.Message
+	field.Style.Background = view.panel
+	target := dynamic(func() string { return view.config.Get().Process }, 16, view.ink)
+	target.TestID = "connection-target"
+	target.MaxLines, target.Style.FontWeight = 1, core.FontWeightSemibold
+	status := dynamic(func() string {
+		state := view.status.Get()
+		switch {
+		case view.paused.Get():
+			return "已暂停识别"
+		case state.PID != 0 || strings.Contains(state.Message, "重试"):
+			return state.Message
+		default:
+			return "游戏启动后自动连接"
+		}
+	}, 13, view.muted)
+	status.MaxLines = 2
+	badge := box(core.Style{Padding: core.All(11), CornerRadius: 14, Background: view.active},
+		icon(lucide.Gamepad2(), 24, view.accent))
+	current := view.card(row(badge, flexible(target, status),
+		when(func() bool { return !strings.EqualFold(view.config.Get().Process, defaultProcess) }, func() core.Node {
+			return view.link("使用默认进程", lucide.RotateCcw(), func() { view.selectProcess(defaultProcess, 0) })
+		})))
+	current.Style.Padding = core.All(15)
+	searchBar := row(field, when(func() bool { return strings.TrimSpace(search.Get()) != "" }, func() core.Node {
+		return view.primary("使用此进程", apply)
+	}))
+	refreshButton := view.tool("刷新", lucide.RefreshCw(), refresh)
+	refreshButton.Tooltip = text("刷新进程列表", 12, view.ink)
+	heading := row(strong("运行中的进程", 14, view.ink),
+		dynamic(func() string { return strconv.Itoa(len(*filtered.Get())) }, 13, view.muted), gap(), refreshButton)
+	heading.Style.Gap = 6
+	empty := centered(10, icon(lucide.SearchX(), 28, view.muted), strong("没有匹配的进程", 15, view.ink),
+		dynamic(func() string {
+			if _, err := strconv.ParseUint(strings.TrimSpace(search.Get()), 10, 32); err == nil {
+				return "请检查 PID，或刷新列表"
 			}
-			return "选择已运行的游戏，或保存进程名，等待游戏启动。"
-		}, 14, view.muted),
-		row(field, view.primary("使用此进程", apply)),
-		when(func() bool { return warning.Get() != "" }, func() core.Node { return dynamic(warning.Get, 13, view.warning) }))
+			return "可以先保存进程名，游戏启动后自动连接"
+		}, 13, view.muted))
+	empty.Style.JustifyContent, empty.Style.FlexGrow = core.JustifyCenter, 1
 	list := core.List{
-		Viewport: core.ListViewportParent, EstimatedSize: 54,
+		TestID: "process-list", EstimatedSize: 48,
+		Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)},
 		Count: func() int { return len(*filtered.Get()) },
 		Key:   func(index int) any { return (*filtered.GetUntracked())[index].ID },
-		Empty: centered(10, icon(lucide.Search(), 29, view.muted), text("没有匹配的进程", 15, view.muted)),
 		Row: func(cx *core.Scope, cell core.ListRow) core.Node {
 			item := func() win.Process {
 				all := *filtered.Get()
@@ -104,11 +163,22 @@ func (view view) picker(cx *core.Scope) core.Node {
 				}
 			}, icon(lucide.AppWindow(), 17, view.muted), flexible(name),
 				dynamic(func() string { return fmt.Sprintf("PID %d", item().ID) }, 13, view.muted),
-				icon(lucide.ChevronRight(), 16, view.muted))
+				choose(func() bool { return item().ID != 0 && item().ID == view.status.Get().PID },
+					func() core.Node { return icon(lucide.CircleCheck(), 16, view.good) },
+					func() core.Node { return icon(lucide.ChevronRight(), 16, view.muted) }))
 			entry.LabelFunc = func() string { return fmt.Sprintf("连接 %s · PID %d", item().Name, item().ID) }
-			entry.Style.Background, entry.Style.Height, entry.Style.Gap = view.panel, core.Pt(50), 14
-			return box(core.Style{Height: core.Pt(54)}, entry)
+			entry.Style.Background, entry.Style.Height, entry.Style.Gap = view.panel, core.Pt(48), 12
+			entry.Style.Hover = &core.Style{Background: view.inset}
+			return entry
 		},
 	}
-	return stack(14, current, row(view.title("运行中的进程", 17), gap(), view.link("刷新", lucide.RefreshCw(), refresh)), list)
+	results := flexible(choose(func() bool { return len(*filtered.Get()) > 0 },
+		func() core.Node { return list }, func() core.Node { return empty }))
+	results.Style.Background, results.Style.CornerRadius, results.Style.Overflow = view.panel, 16, core.Hidden
+	results.Style.Padding = core.All(5)
+	return core.View{StyleFunc: func() core.Style {
+		return core.Style{Height: core.Pt(min(534, cx.Env().Window().Height-150)), Gap: 12}
+	}, Children: []core.Node{current, view.processPresets(), searchBar,
+		when(func() bool { return warning.Get() != "" }, func() core.Node { return dynamic(warning.Get, 13, view.warning) }),
+		heading, results}}
 }
