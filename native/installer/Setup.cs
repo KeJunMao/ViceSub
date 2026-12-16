@@ -44,7 +44,7 @@ namespace ViceSubNative
             Place(new Label { Font = new Font(Font.FontFamily, 15F, FontStyle.Bold) },
                   source.Title, 22, 18, 310, 36);
             Place(new Label { TextAlign = ContentAlignment.MiddleRight, ForeColor = Color.DimGray },
-                  "GTA VI 1.0.2.1   /   VISE 0.5.2", 308, 20, 226, 28);
+                  "GTA VI 1.0.2.1  /  VISE 0.5.2 及以上", 308, 20, 226, 28);
             Place(new Label(), source.Description, 24, 60, 510, 24);
             Place(new Label(), "启动器目录　可拖入文件夹或 vodka.exe", 24, 99, 500, 24);
             Place(folder, "", 26, 126, 413, 28);

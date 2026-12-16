@@ -1,6 +1,6 @@
 # 安装 ViceSub Native
 
-适用于 Windows 11 x64、GTA VI `1.0.2.1` 离线单机和 VISE `0.5.2`。以下步骤适用于 `0.3.2` 起的单文件安装器。下载的是 `0.3.1` ZIP 时请看[对应版本的安装说明](https://github.com/KeJunMao/ViceSub/blob/native-v0.3.1/native/docs/install.md)。
+适用于 Windows 11 x64、GTA VI `1.0.2.1` 离线单机和 VISE `0.5.2` 及以上版本。以下步骤适用于 `0.3.2` 起的单文件安装器。下载的是 `0.3.1` ZIP 时请看[对应版本的安装说明](https://github.com/KeJunMao/ViceSub/blob/native-v0.3.1/native/docs/install.md)。
 
 **[打开原生版发布页](https://github.com/KeJunMao/ViceSub/releases?q=Native)**，查看最近一条发布说明。每次只需下载表中一个 EXE。GitHub 的 **Latest** 留给桌面版，**Source code** 供开发者使用。
 
@@ -14,9 +14,9 @@
 
 ## 安装 VISE
 
-启动器目录中已有 `vise_core.dll` 和 `plugins` 时可跳过本节。
+已安装符合要求的 VISE 且启动器目录中已有 `vise_core.dll` 和 `plugins` 时可跳过本节。升级 VISE 前请退出游戏并备份现有配置和插件。单独升级 VISE 无需重新下载字幕。
 
-1. 从 [VISE 0.5.2 发布页](https://github.com/letilav0/VISE/releases/tag/v0.5.2) 获取 `VISE-Runner-Bundle-0.5.2-windows-x64.zip`。
+1. 在 [VISE 发布页](https://github.com/letilav0/VISE/releases) 选择支持当前游戏版本的正式版，下载 `VISE-Runner-Bundle-*-windows-x64.zip`。文件名中的 `*` 代表版本号。
 2. 完整解压，双击 `Install-VISE.cmd`，输入 `1` 选择 **Install / Update VISE**。
 3. 选择日常启动游戏的目录。列表里没有时输入 `B`，选择含有 `vodka.exe` 的文件夹。
 4. 确认目录下出现 `vise_core.dll`、`profiles` 和 `plugins`。若曾安装占用相同音频接口的调试插件，请先将它们移出 `plugins`。
@@ -68,10 +68,10 @@ vodka-win64\
 
 ## 校验安装包
 
-安装器暂未提供代码签名。请从对应发布页获取 EXE 和同一版本的 `SHA256SUMS.txt`，在下载目录打开 PowerShell。把文件名改成实际值，输出 `True` 后再运行。
+安装器暂未提供代码签名。请从对应发布页获取 EXE 和同一版本的 `SHA256SUMS.txt`，在下载目录打开 PowerShell。按提示输入实际文件名，输出 `True` 后再运行。
 
 ```powershell
-$file = 'ViceSubNative-Program-0.3.2.exe'
+$file = Read-Host '安装包文件名（含 .exe）'
 $line = Get-Content -LiteralPath SHA256SUMS.txt | Where-Object { $_.EndsWith("  $file") }
 $line -and ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -eq ($line -split '\s+')[0])
 ```

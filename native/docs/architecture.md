@@ -4,6 +4,8 @@
 
 `tools/catalog.py` 供维护者离线建库。它只读检查游戏音频包目录，导入原始字幕 ZIP 中的文案和媒体标识。建库时需要足够内存容纳解压后的 SQLite 表。`tools/build.py` 通过锁定的 Zig C 编译器构建 x64 插件，使用 `third_party/vise/vise.h` 声明的 ABI。玩家的安装器和插件都不依赖 Python、桌面版或原始数据库。
 
+插件要求 VISE `0.5.2` 及以上版本。启动时检查 ABI 主版本、次版本和函数表长度，只读取 ABI 1.6 截至 `unregister_hook` 的字段。ABI 1.7 新增的 `read_log` 不影响字幕功能。画布接口单独检查，缺少必要函数时停止加载。可在 `vise.log` 的 `[ViceSubNative] ready` 行查看宿主的 `viseAbi`。使用其他 SDK 验证时，运行 `uv run --frozen python tools/build.py --test --sdk <包含 vise.h 的目录>`。
+
 ## 组件与安装
 
 `pyproject.toml` 决定程序版本。`catalog.json` 单独锁定字幕版本、首次提供该版字幕的 Release、游戏版本、索引格式和 SHA-256。相同的插件可以使用多个兼容的字幕版本。标准 `0.3.1` 索引按已知哈希识别，升级程序时不会为它重写字幕或新建字幕记录。
