@@ -16,7 +16,8 @@ typedef struct {
 } CanvasBridge;
 
 typedef int (VISE_CALL *GetBridge)(void *, uint32_t);
-_Static_assert(offsetof(CanvasBridge, create) == 176, "VISE 0.5.2 x64 UI bridge required");
+_Static_assert(offsetof(CanvasBridge, create) == 176 && sizeof(CanvasBridge) == 208,
+               "Unexpected VISE x64 canvas bridge layout");
 
 static CanvasBridge bridge;
 typedef struct {
@@ -217,8 +218,12 @@ bool hud_init(Style options)
     if (!core)
         return false;
     GetBridge get = (GetBridge)(void *)GetProcAddress(core, "vise_core_get_ui_bridge");
-    return get && get(&bridge, sizeof bridge) && bridge.size >= sizeof bridge &&
-        bridge.create && bridge.update && bridge.draw && bridge.destroy;
+    CanvasBridge candidate = {0};
+    if (!get || !get(&candidate, sizeof candidate) || candidate.size < sizeof candidate ||
+        !candidate.create || !candidate.update || !candidate.draw || !candidate.destroy)
+        return false;
+    bridge = candidate;
+    return true;
 }
 
 void hud_publish(const Scene *scene)

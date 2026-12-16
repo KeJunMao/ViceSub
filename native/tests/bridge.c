@@ -13,6 +13,12 @@ static unsigned uploads, draws, created, destroyed;
 static float opacities[LIMIT];
 static int rightmost;
 static int screen_width, screen_height;
+static uint32_t bridge_bytes = 240;
+
+__declspec(dllexport) void set_bridge_size(uint32_t bytes)
+{
+    bridge_bytes = bytes;
+}
 
 __declspec(dllexport) void begin_frame(int width, int height)
 {
@@ -142,11 +148,12 @@ __declspec(dllexport) int vise_core_get_ui_bridge(void *output, uint32_t size)
 {
     assert(size == 208 && created == destroyed);
     created = destroyed = uploads = 0;
-    uintptr_t table[26] = {size};
+    uint32_t copied = min(size, bridge_bytes);
+    uintptr_t table[30] = {copied};
     table[22] = (uintptr_t)create;
     table[23] = (uintptr_t)update;
     table[24] = (uintptr_t)draw;
     table[25] = (uintptr_t)destroy;
-    memcpy(output, table, size);
+    memcpy(output, table, copied);
     return 1;
 }

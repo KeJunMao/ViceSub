@@ -1,11 +1,18 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
 #include "signals.h"
 #include "hud.h"
 #include "profile.h"
+
+enum {
+    REQUIRED_ABI_MINOR = 6,
+    REQUIRED_HOST_SIZE = offsetof(vise_host_api_v1, unregister_hook) + sizeof(((vise_host_api_v1 *)0)->unregister_hook)
+};
+_Static_assert(VISE_ABI_MAJOR == 1 && VISE_ABI_MINOR >= REQUIRED_ABI_MINOR, "VISE ABI 1.6 or later required");
 
 static vise_host_api_v1 host;
 static Catalog catalog;
@@ -312,12 +319,15 @@ static void VISE_CALL tick(void *user, double seconds)
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
 {
-    if (!vise_host_compatible(api) || !info || !api->log || !api->invoke_native || !api->register_tick ||
-        !api->register_hud || !api->register_key)
+    if (!api || !info || api->size < REQUIRED_HOST_SIZE || api->abi_major != VISE_ABI_MAJOR ||
+        api->abi_minor < REQUIRED_ABI_MINOR || !api->log || !api->invoke_native ||
+        !api->register_tick || !api->unregister_tick || !api->register_hud || !api->unregister_hud ||
+        !api->register_key || !api->unregister_key)
         return VISE_ERR_ABI_MISMATCH;
-    *info = (vise_plugin_info_v1){sizeof *info, VISE_ABI_MAJOR, VISE_ABI_MINOR,
+    *info = (vise_plugin_info_v1){sizeof *info, VISE_ABI_MAJOR, REQUIRED_ABI_MINOR,
         {"ViceSub Native", 14}, {VSN_VERSION, sizeof VSN_VERSION - 1}, {"ViceSub Native contributors", 27}};
-    host = *api;
+    memcpy(&host, api, REQUIRED_HOST_SIZE);
+    host.size = REQUIRED_HOST_SIZE;
     wchar_t data[1024];
     if (!paths(data) || !catalog_open(&catalog, data)) {
         log_message("[ViceSubNative] Cannot open plugins/ViceSubNative/catalog.vsc");
@@ -365,9 +375,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
         return status;
     }
     profile_watch(root);
-    log_message("[ViceSubNative] ready version=" VSN_VERSION " banks=%u tracks=%u programs=%u voices=%u radius=%u incident=%u",
+    log_message("[ViceSubNative] ready version=" VSN_VERSION " banks=%u tracks=%u programs=%u voices=%u radius=%u incident=%u viseAbi=%u.%u",
                 catalog.bank_count, catalog.track_count, catalog.program_count, catalog.voice_count, radius,
-                (unsigned)require_incident);
+                (unsigned)require_incident, (unsigned)api->abi_major, (unsigned)api->abi_minor);
     return VISE_OK;
 }
 
