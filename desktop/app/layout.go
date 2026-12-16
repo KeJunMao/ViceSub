@@ -131,6 +131,9 @@ func (view view) preferences(cx *core.Scope) core.Node {
 			}, view.settingLink("选择进程", view.goTo(processes))),
 			view.settingRow(lucide.Database(), "字幕资源", view.resourceStatus, view.settingLink("管理资源", view.goTo(resources)))),
 		view.updateCard(cx),
+		view.settingGroup(view.settingRow(lucide.Gamepad2(), "ViceSub Native", func() string {
+			return "游戏内字幕模组 · GTA VI 1.0.2.1 与 VISE 0.5.2"
+		}, view.settingLink("了解原生版", view.openNative)), nil),
 		row(guide, view.link("闪退与反馈", lucide.MessageCircle(), view.goTo(diagnostics)), gap(),
 			view.link("GitHub", lucide.ExternalLink(), view.openReleases)))
 }
@@ -180,6 +183,7 @@ func (view view) workspace(cx *core.Scope) core.Node {
 	cx.OnKey("p", editor.toggleDemo)
 	return box(core.Style{FlexGrow: 1},
 		when(editor.editing, editor.header),
+		when(editor.showNativeIntro, editor.nativeBanner),
 		box(core.Style{Direction: core.Row, FlexGrow: 1, FlexBasis: core.Pt(0), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 20},
 			core.View{TestID: "canvas-panel", StyleFunc: func() core.Style {
 				if !editor.editing() {
@@ -208,8 +212,32 @@ func (view view) workspace(cx *core.Scope) core.Node {
 
 func (studio *studio) editing() bool { return !studio.focus.Get() }
 
+const introHeight = 64
+
+func (studio *studio) showNativeIntro() bool {
+	return studio.editing() && studio.nativeIntro.Get() && studio.activeEditor.Get() == nil
+}
+
+func (studio *studio) nativeBanner() core.Node {
+	card := row(icon(lucide.Gamepad2(), 22, studio.accent),
+		flexible(strong("ViceSub Native 现已推出", 14, studio.ink),
+			text("在游戏内直接显示字幕，可复用桌面版字幕库。需 GTA VI 1.0.2.1 和 VISE 0.5.2。", 12, studio.muted)),
+		studio.link("继续使用桌面版", nil, func() { studio.nativeIntro.Set(false) }),
+		studio.primary("了解原生版", studio.openNative))
+	card.Style.Padding, card.Style.Background, card.Style.CornerRadius = core.Symmetric(8, 16), studio.active, 14
+	return box(core.Style{Height: core.Pt(introHeight), Padding: core.Symmetric(0, 24)}, card)
+}
+
+func (studio *studio) workspaceHeight() core.Points {
+	height := studio.scope.Env().Window().Height
+	if studio.showNativeIntro() {
+		height -= introHeight
+	}
+	return height
+}
+
 func (studio *studio) panelHeight() core.Points {
-	return min(studio.scope.Env().Window().Height-100, max(510, studio.dimensions().Height+180))
+	return min(studio.workspaceHeight()-100, max(510, studio.dimensions().Height+180))
 }
 
 func (studio *studio) sidebarWidth() core.Points {
@@ -224,7 +252,7 @@ func (studio *studio) dimensions() core.Size {
 	width, height := window.Width-48, window.Height-74
 	ratio := studio.ratio()
 	if studio.editing() {
-		width, height = width-studio.sidebarWidth()-52, window.Height-280
+		width, height = width-studio.sidebarWidth()-52, studio.workspaceHeight()-280
 	}
 	width = max(1, min(width, height*ratio))
 	return core.Size{Width: width, Height: width / ratio}

@@ -60,6 +60,7 @@ type application struct {
 	custom            *core.Signal[string]
 	screenshot        *core.Signal[core.Size]
 	grid              *core.Signal[bool]
+	nativeIntro       *core.Signal[bool]
 	paused            *core.Signal[bool]
 	task              *core.Signal[resourceTask]
 	status            *core.Signal[live.Status]
@@ -122,9 +123,11 @@ func newApplication(cx *core.Scope, detect bool) *application {
 		start = welcome
 	}
 	seen, _ := cx.Storage().GetItem("seenCrash")
+	_, introduced := cx.Storage().GetItem("nativeIntro")
 	app := &application{
 		crash: core.NewSignal(cx, crashInfo{}), seenCrash: core.NewSignal(cx, seen),
-		cx: cx, config: core.NewSignal(cx, config), page: core.NewSignal(cx, start), kind: core.NewSignal(cx, sub.Music),
+		nativeIntro: core.NewSignal(cx, detect && config.Onboarded && !introduced),
+		cx:          cx, config: core.NewSignal(cx, config), page: core.NewSignal(cx, start), kind: core.NewSignal(cx, sub.Music),
 		program: core.NewSignal(cx, sub.Radio),
 		scene:   core.NewSignal(cx, 0), custom: core.NewSignal(cx, ""), screenshot: core.NewSignal(cx, core.Size{}), grid: core.NewSignal(cx, false),
 		history: core.NewHistory(cx, config.subtitleSettings, core.HistoryOptions{Merge: 350 * time.Millisecond}),
@@ -148,6 +151,11 @@ func newApplication(cx *core.Scope, detect bool) *application {
 	app.initUpdates(core.App())
 	app.overlay()
 	if detect {
+		if !introduced {
+			if err := cx.Storage().SetItem("nativeIntro", "1"); err != nil {
+				app.saveError.Set("保存失败 · " + err.Error())
+			}
+		}
 		app.loadCrash()
 		app.scan(detectLocal)
 	}
@@ -264,6 +272,9 @@ func (app *application) scan(task resourceTask) {
 	dirs := []string{config.Directory, filepath.Dir(app.defaultRoot), working, filepath.Join(app.cx.DataDir(), "GameSub")}
 	if _, err := os.Stat(filepath.Join(working, "nsgo.yaml")); err == nil {
 		dirs = append(dirs, filepath.Dir(working))
+		if filepath.Base(filepath.Dir(working)) == "desktop" {
+			dirs = append(dirs, filepath.Dir(filepath.Dir(working)))
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	app.cancel = cancel

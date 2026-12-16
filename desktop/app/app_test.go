@@ -77,6 +77,9 @@ func TestFirstRun(t *testing.T) {
 	app.Find("label:/收聽/")
 	app.Press("role:button 稍后设置")
 	app.Find("role:button 准备字幕资源")
+	if app.Exists("role:button 继续使用桌面版") {
+		t.Fatal("new installation showed the upgrade banner")
+	}
 	raw, _ := app.Storage().GetItem("studio")
 	var config preferences
 	if err := json.Unmarshal([]byte(raw), &config); err != nil || !config.Onboarded ||
@@ -88,6 +91,35 @@ func TestFirstRun(t *testing.T) {
 	app.Press("role:button 新手引导")
 	capture(app, "small-welcome")
 	app.Press("role:button 返回画布")
+}
+
+func TestNativeIntroduction(t *testing.T) {
+	start := func(storage map[string]string) *nsgotest.App {
+		return nsgotest.Start(t, Root, nsgotest.Size(850, 620), nsgotest.Storage(storage))
+	}
+	const previous = `{"Onboarded":true,"Process":"vicesub-fixture.exe"}`
+	app := start(map[string]string{"studio": previous})
+	app.Find("text:ViceSub Native 现已推出")
+	banner := app.Find("role:button 了解原生版").Bounds()
+	canvas := app.Find("id:canvas-panel").Bounds()
+	if banner.Origin.Y+banner.Size.Height > canvas.Origin.Y || canvas.Origin.Y+canvas.Size.Height > 620 {
+		t.Fatalf("banner and canvas do not fit: %+v %+v", banner, canvas)
+	}
+	app.Press("role:button 继续使用桌面版")
+	app.WaitForGone("text:ViceSub Native 现已推出", time.Second)
+	seen, ok := app.Storage().GetItem("nativeIntro")
+	if !ok || len(app.OpenedURLs) != 0 {
+		t.Fatal("did not record the introduction or opened an unsolicited link")
+	}
+	restarted := start(map[string]string{"studio": previous, "nativeIntro": seen})
+	if restarted.Exists("role:button 继续使用桌面版") {
+		t.Fatal("repeated the introduction")
+	}
+	restarted.Press("role:button 设置")
+	restarted.Press("role:button 了解原生版")
+	if len(restarted.OpenedURLs) != 1 || restarted.OpenedURLs[0] != "https://github.com/KeJunMao/ViceSub/tree/main/native" {
+		t.Fatal(restarted.OpenedURLs)
+	}
 }
 
 func TestOfflineLaunch(t *testing.T) {

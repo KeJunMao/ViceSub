@@ -341,3 +341,14 @@ func (view view) openReleases() {
 		}
 	})
 }
+
+func (view view) openNative() {
+	view.cx.OpenURL(update.Repository+"/tree/main/native", func(opened bool) {
+		if !opened {
+			view.updates.message.Set("无法打开浏览器，请访问 GitHub 的 KeJunMao/ViceSub 原生版目录")
+			view.page.Set(options)
+		} else {
+			view.nativeIntro.Set(false)
+		}
+	})
+}
