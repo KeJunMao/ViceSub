@@ -87,7 +87,7 @@ namespace ViceSubNative
             };
             folder.TextChanged += delegate {
                 debounce.Stop();
-                install.Enabled = restore.Enabled = remove.Enabled = false;
+                InvalidateTarget();
                 debounce.Start();
             };
             debounce.Tick += delegate { debounce.Stop(); RefreshTarget(); };
@@ -110,13 +110,19 @@ namespace ViceSubNative
             };
         }
 
-        async void RefreshTarget()
+        void InvalidateTarget()
         {
-            var version = ++refreshVersion;
-            var selection = folder.Text;
+            ++refreshVersion;
             history.Items.Clear();
             history.Enabled = install.Enabled = restore.Enabled = remove.Enabled = false;
             status.Text = "正在检查目录…";
+        }
+
+        async void RefreshTarget()
+        {
+            InvalidateTarget();
+            var version = refreshVersion;
+            var selection = folder.Text;
             try
             {
                 var state = await Task.Run(() => {
