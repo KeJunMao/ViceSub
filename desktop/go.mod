@@ -7,7 +7,7 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/nsgo-dev/nsgo v0.6.0
-	golang.org/x/mod v0.43.0
+	golang.org/x/mod v0.44.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.51.0
 )
