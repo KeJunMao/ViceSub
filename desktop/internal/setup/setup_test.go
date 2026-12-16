@@ -332,7 +332,7 @@ func TestOriginalPackages(t *testing.T) {
 	if root == "" {
 		t.Skip("set VICESUB_TEST_DB to a scratch directory")
 	}
-	server := httptest.NewServer(http.FileServer(http.Dir("../../resources")))
+	server := httptest.NewServer(http.FileServer(http.Dir("../../../resources")))
 	defer server.Close()
 	plan := Release{}.Scan(root, nil, nil)
 	if err := plan.Install(context.Background(), server.URL, func(msg string, value float64) {
