@@ -15,7 +15,7 @@ postprocessors = [
 ]
 
 [git]
-tag_pattern = '^v[0-9]+\.[0-9]+\.[0-9]+$'
+tag_pattern = '^native-v[0-9]+\.[0-9]+\.[0-9]+$'
 conventional_commits = true
 filter_unconventional = false
 sort_commits = "oldest"

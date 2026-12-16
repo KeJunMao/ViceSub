@@ -62,8 +62,8 @@ def write_archive(output):
 
 
 def release(tag):
-    if tag is not None and tag != f"v{build.VERSION}":
-        raise ValueError(f"Expected tag v{build.VERSION}, got {tag!r}")
+    if tag is not None and tag != f"native-v{build.VERSION}":
+        raise ValueError(f"Expected tag native-v{build.VERSION}, got {tag!r}")
     build.build(build.ROOT / "third_party/vise", True, None, None)
     releases = build.DIST / "releases"
     releases.mkdir(exist_ok=True)

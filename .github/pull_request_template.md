@@ -1,10 +1,10 @@
 ## 改动与原因
 
-请说明解决的问题、用户可见的变化和关联的 Issue。
+请注明影响原生版、桌面版或两者，并说明解决的问题、用户可见的变化和关联的 Issue。
 
 ## 验证
 
-- [ ] 已运行 `uv run --frozen python tools/build.py --test`
+- [ ] 已运行受影响版本的检查，桌面版在 `desktop/` 运行 `go test ./...`，原生版在 `native/` 运行 `uv run --frozen python tools/build.py --test`
 - [ ] 涉及安装或发布时已验证初装、离线升级、设置保留和回滚
 - [ ] 已检查不包含游戏文件、字幕数据、个人配置或原始日志
 

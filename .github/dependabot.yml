@@ -7,7 +7,13 @@ updates:
     commit-message:
       prefix: ci
   - package-ecosystem: uv
-    directory: /
+    directory: /native
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build
+  - package-ecosystem: gomod
+    directory: /desktop
     schedule:
       interval: monthly
     commit-message:

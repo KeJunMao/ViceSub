@@ -8,7 +8,7 @@ from tools import build, release
 class ReleaseTest(unittest.TestCase):
     def test_version_must_match_exact_tag(self):
         with patch("tools.build.build") as compile_plugin:
-            for tag in ("", "v1", build.VERSION, f"v{build.VERSION}-dev", f"V{build.VERSION}"):
+            for tag in ("", "native-v1", build.VERSION, f"native-v{build.VERSION}-dev", f"v{build.VERSION}"):
                 with self.assertRaises(ValueError):
                     release.release(tag)
             compile_plugin.assert_not_called()
