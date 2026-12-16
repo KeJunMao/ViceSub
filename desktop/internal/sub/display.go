@@ -222,6 +222,9 @@ func (plays Plays) NextChange(now time.Time, styles Styles) (time.Duration, bool
 				return 0, true
 			}
 			leaveStart := cue.End
+			if continuousNext {
+				leaveStart = min(leaveStart, cues[index+1].Start)
+			}
 			if !continuousNext && fade > 0 {
 				leaveStart = cue.End - fade
 			}

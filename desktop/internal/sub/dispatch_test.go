@@ -143,6 +143,11 @@ func TestNextChange(t *testing.T) {
 	if _, ok := plays.NextChange(start.Add(6*time.Second), styles); ok {
 		t.Fatal("after last cue should not schedule")
 	}
+	track := plays[Radio].Track
+	track.Cues = append(track.Cues, Cue{Start: 3, End: 4, Chinese: "下一句"})
+	if wait, ok := plays.NextChange(start.Add(2*time.Second), styles); !ok || wait != time.Second {
+		t.Fatalf("overlapping cue: got (%v, %v), want (1s, true)", wait, ok)
+	}
 
 	var queue DispatchQueue
 	style := styles[Police]
