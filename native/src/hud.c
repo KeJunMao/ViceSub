@@ -48,6 +48,8 @@ static HGDIOBJ old_bitmap, old_font;
 static HFONT fonts[9];
 static uint32_t *mask;
 static uint8_t rgba[CANVAS_HEIGHT * CANVAS_WIDTH * 4];
+static int mask_top, mask_bottom = CANVAS_HEIGHT;
+static int rgba_top, rgba_bottom = CANVAS_HEIGHT;
 static int content_width, content_height;
 static int wrap_width;
 static uint32_t foreground = 0xffffff;
@@ -102,7 +104,7 @@ static int draw_line(const char *text, unsigned font, int bottom, int *width, bo
     return top;
 }
 
-static void composite(int top, SIZE prefix, int secondary_start, enum Category kind)
+static void composite(int top, int bottom, SIZE prefix, int secondary_start, enum Category kind)
 {
     const uint8_t cool[] = {144, 208, 255}, warm[] = {254, 208, 135}, mint[] = {115, 242, 208};
     const uint8_t main[] = {(uint8_t)(foreground >> 16), (uint8_t)(foreground >> 8), (uint8_t)foreground};
@@ -110,12 +112,28 @@ static void composite(int top, SIZE prefix, int secondary_start, enum Category k
     const uint8_t *label = kind == HELI || kind == AVIATION ? mint :
         kind == OFFICER || kind == OFFICER_RADIO ? warm : kind == NPC ? muted : cool;
     GdiFlush();
+    if (rgba_bottom > rgba_top)
+        memset(rgba + rgba_top * CANVAS_WIDTH * 4, 0, (size_t)(rgba_bottom - rgba_top) * CANVAS_WIDTH * 4);
+    int row_start = max(4, top - 6);
+    int row_end = min(CANVAS_HEIGHT - 2, bottom + 6);
+    int col_start = 4, col_end = CANVAS_WIDTH - 4;
+    if (content_width <= 0 || row_start >= row_end) {
+        rgba_top = rgba_bottom = 0;
+        return;
+    }
+    if (wrap_width == CANVAS_WIDTH) {
+        int half = content_width / 2 + 24;
+        col_start = max(4, CANVAS_WIDTH / 2 - half);
+        col_end = min(CANVAS_WIDTH - 4, CANVAS_WIDTH / 2 + half);
+    } else {
+        col_end = min(CANVAS_WIDTH - 4, min(wrap_width, 18 + content_width + 24));
+    }
     int label_end = min(top + prefix.cy, secondary_start);
     int label_left = CANVAS_WIDTH;
-    memset(rgba, 0, sizeof rgba);
-    for (int row = 4; row < CANVAS_HEIGHT - 2; ++row) {
-        for (int col = 4; col < CANVAS_WIDTH - 4; ++col) {
-            int pos = row * CANVAS_WIDTH + col;
+    for (int row = row_start; row < row_end; ++row) {
+        int base = row * CANVAS_WIDTH;
+        for (int col = col_start; col < col_end; ++col) {
+            int pos = base + col;
             unsigned coverage = mask[pos] & 255;
             if (!coverage)
                 continue;
@@ -136,9 +154,10 @@ static void composite(int top, SIZE prefix, int secondary_start, enum Category k
             }
         }
     }
-    for (int row = 4; row < CANVAS_HEIGHT - 2; ++row) {
-        for (int col = 4; col < CANVAS_WIDTH - 4; ++col) {
-            int pos = row * CANVAS_WIDTH + col;
+    for (int row = row_start; row < row_end; ++row) {
+        int base = row * CANVAS_WIDTH;
+        for (int col = col_start; col < col_end; ++col) {
+            int pos = base + col;
             unsigned coverage = mask[pos] & 255;
             if (!coverage)
                 continue;
@@ -151,6 +170,8 @@ static void composite(int top, SIZE prefix, int secondary_start, enum Category k
             pixel[3] = (uint8_t)alpha;
         }
     }
+    rgba_top = max(0, row_start - 2);
+    rgba_bottom = min(CANVAS_HEIGHT, row_end + 3);
 }
 
 const uint8_t *hud_rasterize(const Caption *caption, bool speakers)
@@ -161,7 +182,8 @@ const uint8_t *hud_rasterize(const Caption *caption, bool speakers)
         return NULL;
     wrap_width = caption->kind == MUSIC ? 512 :
         caption->kind >= CENTRAL && caption->kind <= OFFICER_RADIO ? 660 : CANVAS_WIDTH;
-    memset(mask, 0, sizeof rgba);
+    if (mask_bottom > mask_top)
+        memset(mask + mask_top * CANVAS_WIDTH, 0, (size_t)(mask_bottom - mask_top) * CANVAS_WIDTH * sizeof *mask);
     const char *main = caption->language == ORIGINAL || !caption->zh[0] ? caption->original : caption->zh;
     if (!main[0])
         main = caption->zh;
@@ -206,7 +228,9 @@ const uint8_t *hud_rasterize(const Caption *caption, bool speakers)
             GetTextExtentPoint32W(context, name, length - 1, &prefix);
     }
     content_height = bottom - top;
-    composite(top, prefix, secondary, caption->kind);
+    mask_top = max(0, top - 8);
+    mask_bottom = min(CANVAS_HEIGHT, bottom + 8);
+    composite(top, bottom, prefix, secondary, caption->kind);
     return rgba;
 }
 
@@ -577,6 +601,8 @@ static void tools(const vise_draw_api_v1 *draw, const Geometry *geometry, const 
         return;
     if (memcmp(&last_view, &view, sizeof view) || memcmp(&last_channel, &channel, sizeof channel)) {
         memset(mask, 0, sizeof rgba);
+        mask_top = rgba_top = 0;
+        mask_bottom = rgba_bottom = CANVAS_HEIGHT;
         panel_render(context, fonts[4], fonts[2], &view, &channel);
         GdiFlush();
         for (unsigned pos = 0; pos < CANVAS_HEIGHT * CANVAS_WIDTH; ++pos) {
@@ -642,4 +668,6 @@ void hud_close(void)
         DeleteDC(context);
         context = NULL;
     }
+    mask_top = rgba_top = 0;
+    mask_bottom = rgba_bottom = CANVAS_HEIGHT;
 }
