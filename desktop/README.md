@@ -1,8 +1,10 @@
-# ViceSub
+# ViceSub Desktop
 
 为 GTA VI 显示实时双语字幕的 Windows 桌面助手。ViceSub 在本机匹配游戏音频和字幕，独立运行，无需修改游戏文件。装好资源后可离线使用，音频不会录制或上传。
 
-**[下载 Windows x64 安装包](../../releases/latest)** · [反馈问题](../../issues) · [从源码构建](CONTRIBUTING.md) · [GPLv3](LICENSE)
+**[下载 Windows x64 安装包](https://github.com/KeJunMao/ViceSub/releases/download/v0.2.17/vicesub-0.2.17-windows-x64-setup.exe)** · [反馈问题](https://github.com/KeJunMao/ViceSub/issues) · [从源码构建](CONTRIBUTING.md) · [GPLv3](../LICENSE)
+
+使用 GTA VI `1.0.2.1` 和 VISE `0.5.2` 的玩家也可选择[游戏内原生版](../native/README.md)。升级后的主界面会提示一次，之后仍可在「设置」中找到原生版入口。桌面版继续独立更新。
 
 ## 快速开始
 
@@ -86,4 +88,4 @@
 
 ## 许可证
 
-ViceSub 源码采用 [GNU GPL v3.0](LICENSE)（`GPL-3.0-only`）。第三方数据库、游戏内容及商标归各自权利人所有，均不随本项目分发。
+ViceSub 源码采用 [GNU GPL v3.0](../LICENSE)（`GPL-3.0-only`）。第三方数据库、游戏内容及商标归各自权利人所有，均不随本项目分发。

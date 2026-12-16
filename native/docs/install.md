@@ -22,14 +22,16 @@
 
 ## 首次安装
 
-1. 在项目 GitHub 页打开 **Releases**，从 **Assets** 下载 `ViceSubNative-版本号-windows-x64.zip`。建议同时下载同名 `.sha256` 文件，依照[校验安装包](#校验安装包)检查。
+1. 从[原生版主页](https://github.com/KeJunMao/ViceSub/tree/main/native)下载 `ViceSubNative-版本号-windows-x64.zip`。仓库的 **Latest** 用于桌面版自动更新。可从[原生版发布记录](https://github.com/KeJunMao/ViceSub/releases?q=native-v)获取同名 `.sha256` 文件，依照[校验安装包](#校验安装包)检查。
 2. 将 ZIP **完整解压到一个新文件夹**，保留 `Install.cmd` 和 `runtime` 的相对位置。双击 `Install.cmd`。安装包自带运行环境，无需安装 Python、uv 或编译器。
 3. 将启动器目录拖入窗口，按回车。输入 `1` 或直接回车。若终端不支持拖放，也可以粘贴完整路径。
 4. 按提示拖入游戏目录或 `audio.rpf`，按回车。安装器只读访问该文件，无需复制。
-5. 已有四个字幕 ZIP 时，拖入存放 ZIP 的文件夹。没有时直接回车。安装器先检查本地缓存，列出仍需下载的文件和大小。确认有权使用这些字幕后输入 `y`，从 LocalizationPlus 的 GitHub 发布页获取分包。
+5. 直接回车，自动查找桌面版资源和缓存。也可以拖入 `GameSub`、其上级目录或原始字幕 ZIP 所在文件夹。安装器列出缺少的文件和大小。确认有权使用这些字幕且愿意下载时输入 `y`，从 LocalizationPlus 的 GitHub 发布页补齐。
 6. 等待建库和安装完成，记下 `Rollback ID`。看到安装成功的提示后可关闭窗口，进入游戏[验证字幕](#启动游戏验证)。
 
-四个 ZIP 合计约 2.2 GB。自动下载会将分包缓存到 `%LOCALAPPDATA%\ViceSubNative\resources`，建库还需在 Windows 临时目录所在磁盘预留约 2.4 GB。安装器处理警用语音时可能短暂没有新输出。中途下载失败后重新运行，服务器支持时会续传。
+安装包不含字幕库。使用 `2026.12.7` 资源时，全新安装按需下载约 363 MB。已有同版完整桌面库时，通常仅需补约 90 MB 的警员语音元数据。已有四个原始 ZIP 可完全离线安装。桌面版文件只读，布局设置各自保存。使用原生版时请退出桌面版，避免字幕重复。
+
+缓存位于 `%LOCALAPPDATA%\ViceSubNative\resources`，建库还需在 Windows 临时目录所在磁盘预留约 2.4 GB。中途下载失败后可重新运行。若网络不支持分段下载，可按[离线准备字幕](#离线准备字幕)导入完整的 Police ZIP。
 
 安装完成后的主要文件如下。不要把整个安装包复制到 `plugins`。
 
