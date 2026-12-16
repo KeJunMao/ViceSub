@@ -5,7 +5,7 @@ on:
     paths: ['native/**', '.github/workflows/native.yml', '.github/release-range.ps1']
   push:
     branches: ['**']
-    tags: ['native-v*']
+    tags: ['native-v*', 'native-catalog-v*']
     paths: ['native/**', '.github/workflows/native.yml', '.github/release-range.ps1']
   workflow_dispatch:
 
@@ -17,7 +17,55 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  components:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Resolve approved release components without executing them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir inputs
+          metadata=$(gh api "repos/$GH_REPO/contents/native/catalog.json?ref=$GITHUB_SHA" --jq .content | base64 -d)
+          version=$(jq -er .version <<< "$metadata")
+          source=$(jq -er .release <<< "$metadata")
+          [[ "$version" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}\.[0-9]+$ ]]
+          [[ "$source" =~ ^native-(catalog-)?v[0-9.]+$ ]]
+          subtitles="ViceSubNative-Subtitles-$version.exe"
+          if [[ "$GITHUB_REF_NAME" == "$source" ]]; then
+            asset=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+              --jq '.[] | select(.draft and .tag_name == "native-input") | .assets[]' |
+              jq -ser --arg name "$subtitles" 'map(select(.name == $name)) | if length == 1 then .[0].id else error("Stage the approved Subtitles installer in native-input") end')
+            gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset" > "inputs/$subtitles"
+          else
+            gh release download "$source" --pattern "$subtitles" --dir inputs
+          fi
+          if [[ "$GITHUB_REF_NAME" == native-catalog-v* ]]; then
+            program=$(gh api "repos/$GH_REPO/contents/native/pyproject.toml?ref=$GITHUB_SHA" --jq .content |
+              base64 -d | python3 -c 'import sys,tomllib; print(tomllib.load(sys.stdin.buffer)["project"]["version"])')
+            [[ "$program" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            name="ViceSubNative-Program-$program.exe"
+            gh release download "native-v$program" --pattern "$name" --pattern SHA256SUMS.txt --dir inputs
+            expected=$(awk -v name="$name" '$2 == name {print $1}' inputs/SHA256SUMS.txt)
+            [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
+            echo "$expected  inputs/$name" | sha256sum --check
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-inputs
+          path: inputs/*.exe
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
   build:
+    needs: components
+    if: ${{ !cancelled() && (needs.components.result == 'success' || needs.components.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -46,22 +94,29 @@ jobs:
             ($_ -match '(^|/)settings\.ini$' -and $_ -cne 'config/settings.ini')
           }
           if ($LASTEXITCODE -or $blocked) { throw "Unexpected tracked files $blocked" }
-      - name: Compile, run tests and verify installer
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.components.result == 'success'
+        with:
+          name: native-inputs
+          path: native/build/inputs
+      - name: Compile, run tests and verify all three installers
         shell: pwsh
         run: |
-          $arguments = @()
-          if ($env:GITHUB_REF_TYPE -eq 'tag') { $arguments = @('--tag', $env:GITHUB_REF_NAME) }
+          $arguments = @('--output', 'dist/publish')
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq 'tag') {
+            $catalog = Get-Item build/inputs/ViceSubNative-Subtitles-*.exe
+            $arguments += @('--tag', $env:GITHUB_REF_NAME, '--catalog', $catalog.FullName)
+            if ($env:GITHUB_REF_NAME.StartsWith('native-catalog-v')) {
+              $program = Get-Item build/inputs/ViceSubNative-Program-*.exe
+              $arguments += @('--program', $program.FullName)
+            }
+          }
           uv run --frozen python -m tools.release @arguments
       - name: Select Native commits
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/native-v')
         id: history
         shell: pwsh
         run: |
-          $version = $env:GITHUB_REF_NAME.Substring('native-v'.Length)
-          $asset = "/releases/download/$env:GITHUB_REF_NAME/ViceSubNative-$version-windows-x64.zip"
-          foreach ($file in '../README.md', 'README.md') {
-            if (!(Get-Content $file -Raw -Encoding utf8).Contains($asset)) { throw "Check Native download in $file" }
-          }
           $range = & ../.github/release-range.ps1 native
           "range=$range" >> $env:GITHUB_OUTPUT
       - name: Generate Chinese release notes
@@ -73,29 +128,20 @@ jobs:
           args: --include-path='native/**' ${{ steps.history.outputs.range }}
         env:
           OUTPUT: native/notes.md
-      - name: Add installation instructions
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/native-v')
+      - name: Link the full installer and each independent update
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         shell: pwsh
-        run: |
-          $changes = Get-Content notes.md -Raw -Encoding utf8
-          $project = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
-          $guide = "$project/blob/$env:GITHUB_REF_NAME/native/docs/install.md"
-          @"
-          在游戏内显示人物对白、警用调度、电台节目和滚动歌词。适用于 GTA VI 1.0.2.1 离线单机与 VISE 0.5.2。其他环境可继续使用[桌面版]($project/releases/latest)。
-
-          下载 **ViceSubNative-*-windows-x64.zip**，完整解压后双击 **Install.cmd**。支持复用桌面版 GameSub 和本地字幕 ZIP。升级时保留设置，索引校验通过即可离线更新。[安装与升级教程]($guide)
-
-          $changes
-          "@ | Set-Content dist/releases/notes.md -Encoding utf8NoBOM
+        run: uv run --frozen python -m tools.notes
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: vicesub-native-windows-x64
           if-no-files-found: error
-          path: native/dist/releases/
+          compression-level: 0
+          path: native/dist/publish/
 
   release:
     needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/native-v')
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -104,13 +150,16 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: vicesub-native-windows-x64
-      - name: Verify and publish the tested archive
+      - name: Verify and publish the tested installers
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          package="ViceSubNative-${GITHUB_REF_NAME#native-v}-windows-x64.zip"
           test -s notes.md
-          sha256sum --check "$package.sha256"
+          sha256sum --check --strict SHA256SUMS.txt
+          title="ViceSub Native ${GITHUB_REF_NAME#native-}"
+          if [[ "$GITHUB_REF_NAME" == native-catalog-v* ]]; then
+            title="ViceSub Native 字幕 ${GITHUB_REF_NAME#native-catalog-v}"
+          fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false --notes-file notes.md \
-            --title "ViceSub Native ${GITHUB_REF_NAME#native-}" "$package" "$package.sha256"
+            --title "$title" ./*.exe SHA256SUMS.txt
