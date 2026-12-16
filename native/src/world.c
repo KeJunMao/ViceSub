@@ -348,3 +348,11 @@ void world_sample(const vise_host_api_v1 *api, Playback *player, Catalog *catalo
     if (!player->dual)
         player->voices[SECONDARY].end = 0;
 }
+
+void world_reset(void)
+{
+    memset(actors, 0, sizeof actors);
+    memset(speakers, 0, sizeof speakers);
+    count = 0;
+    refresh = 0;
+}

@@ -42,7 +42,9 @@ namespace ViceSubNative
             selection = selection.Trim().Trim('"');
             if (selection.Length == 0) throw new ArgumentException("请选择启动器目录。");
             var path = Path.GetFullPath(selection);
-            if (String.Equals(Path.GetFileName(path), "vodka.exe", StringComparison.OrdinalIgnoreCase))
+            var fileName = Path.GetFileName(path);
+            if (String.Equals(fileName, "vodka.exe", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(fileName, "larp.exe", StringComparison.OrdinalIgnoreCase))
                 path = Path.GetDirectoryName(path);
             Runner = new DirectoryInfo(path).FullName;
             plugins = SafePath(Runner, "plugins");
@@ -80,7 +82,7 @@ namespace ViceSubNative
 
         static void CheckClosed()
         {
-            foreach (var name in new[] { "vodka", "game_scarlett_master" })
+            foreach (var name in new[] { "vodka", "vodka-launcher", "larp", "game_scarlett_master" })
                 if (Process.GetProcessesByName(name).Length != 0)
                     throw new IOException("请先退出游戏和启动器，再更改模组。");
         }
@@ -168,10 +170,17 @@ namespace ViceSubNative
                 {
                     try
                     {
-                        var copy = PathFor(stage, name);
-                        if (before[name] != null) File.Copy(PathFor(backup, name), copy);
                         var path = PathFor(plugins, name);
-                        Replace(copy, path);
+                        if (before[name] != null)
+                        {
+                            var copy = PathFor(stage, name);
+                            File.Copy(PathFor(backup, name), copy, true);
+                            Replace(copy, path);
+                        }
+                        else if (File.Exists(path))
+                        {
+                            File.Delete(path);
+                        }
                         if (Fingerprint(path) != before[name]) failures.Add(name);
                     }
                     catch (Exception) { failures.Add(name); }
@@ -187,7 +196,7 @@ namespace ViceSubNative
         {
             CheckClosed();
             var mutex = SafePath(Runner, ".ViceSubNative.lock");
-            using (new FileStream(mutex, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.DeleteOnClose))
+            using (new FileStream(mutex, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, 4096, FileOptions.DeleteOnClose))
             {
                 var stage = Path.Combine(Runner, ".ViceSubNative-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(Path.Combine(stage, "ViceSubNative"));

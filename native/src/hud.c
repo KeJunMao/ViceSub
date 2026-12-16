@@ -35,6 +35,8 @@ typedef struct {
 
 static DispatchRow rows[DISPATCH_ROWS];
 static bool was_animated;
+static SRWLOCK lifecycle = SRWLOCK_INIT;
+static bool hud_ready;
 static SRWLOCK guard = SRWLOCK_INIT;
 static Scene current;
 static Geometry viewport;
@@ -48,6 +50,8 @@ static HGDIOBJ old_bitmap, old_font;
 static HFONT fonts[9];
 static uint32_t *mask;
 static uint8_t rgba[CANVAS_HEIGHT * CANVAS_WIDTH * 4];
+static int mask_top, mask_bottom = CANVAS_HEIGHT;
+static int rgba_top, rgba_bottom = CANVAS_HEIGHT;
 static int content_width, content_height;
 static int wrap_width;
 static uint32_t foreground = 0xffffff;
@@ -102,7 +106,7 @@ static int draw_line(const char *text, unsigned font, int bottom, int *width, bo
     return top;
 }
 
-static void composite(int top, SIZE prefix, int secondary_start, enum Category kind)
+static void composite(int top, int bottom, SIZE prefix, int secondary_start, enum Category kind)
 {
     const uint8_t cool[] = {144, 208, 255}, warm[] = {254, 208, 135}, mint[] = {115, 242, 208};
     const uint8_t main[] = {(uint8_t)(foreground >> 16), (uint8_t)(foreground >> 8), (uint8_t)foreground};
@@ -110,12 +114,28 @@ static void composite(int top, SIZE prefix, int secondary_start, enum Category k
     const uint8_t *label = kind == HELI || kind == AVIATION ? mint :
         kind == OFFICER || kind == OFFICER_RADIO ? warm : kind == NPC ? muted : cool;
     GdiFlush();
+    if (rgba_bottom > rgba_top)
+        memset(rgba + rgba_top * CANVAS_WIDTH * 4, 0, (size_t)(rgba_bottom - rgba_top) * CANVAS_WIDTH * 4);
+    int row_start = max(4, top - 6);
+    int row_end = min(CANVAS_HEIGHT - 2, bottom + 6);
+    int col_start = 4, col_end = CANVAS_WIDTH - 4;
+    if (content_width <= 0 || row_start >= row_end) {
+        rgba_top = rgba_bottom = 0;
+        return;
+    }
+    if (wrap_width == CANVAS_WIDTH) {
+        int half = content_width / 2 + 24;
+        col_start = max(4, CANVAS_WIDTH / 2 - half);
+        col_end = min(CANVAS_WIDTH - 4, CANVAS_WIDTH / 2 + half);
+    } else {
+        col_end = min(CANVAS_WIDTH - 4, min(wrap_width, 18 + content_width + 24));
+    }
     int label_end = min(top + prefix.cy, secondary_start);
     int label_left = CANVAS_WIDTH;
-    memset(rgba, 0, sizeof rgba);
-    for (int row = 4; row < CANVAS_HEIGHT - 2; ++row) {
-        for (int col = 4; col < CANVAS_WIDTH - 4; ++col) {
-            int pos = row * CANVAS_WIDTH + col;
+    for (int row = row_start; row < row_end; ++row) {
+        int base = row * CANVAS_WIDTH;
+        for (int col = col_start; col < col_end; ++col) {
+            int pos = base + col;
             unsigned coverage = mask[pos] & 255;
             if (!coverage)
                 continue;
@@ -136,9 +156,10 @@ static void composite(int top, SIZE prefix, int secondary_start, enum Category k
             }
         }
     }
-    for (int row = 4; row < CANVAS_HEIGHT - 2; ++row) {
-        for (int col = 4; col < CANVAS_WIDTH - 4; ++col) {
-            int pos = row * CANVAS_WIDTH + col;
+    for (int row = row_start; row < row_end; ++row) {
+        int base = row * CANVAS_WIDTH;
+        for (int col = col_start; col < col_end; ++col) {
+            int pos = base + col;
             unsigned coverage = mask[pos] & 255;
             if (!coverage)
                 continue;
@@ -151,6 +172,8 @@ static void composite(int top, SIZE prefix, int secondary_start, enum Category k
             pixel[3] = (uint8_t)alpha;
         }
     }
+    rgba_top = max(0, row_start - 2);
+    rgba_bottom = min(CANVAS_HEIGHT, row_end + 3);
 }
 
 const uint8_t *hud_rasterize(const Caption *caption, bool speakers)
@@ -161,7 +184,8 @@ const uint8_t *hud_rasterize(const Caption *caption, bool speakers)
         return NULL;
     wrap_width = caption->kind == MUSIC ? 512 :
         caption->kind >= CENTRAL && caption->kind <= OFFICER_RADIO ? 660 : CANVAS_WIDTH;
-    memset(mask, 0, sizeof rgba);
+    if (mask_bottom > mask_top)
+        memset(mask + mask_top * CANVAS_WIDTH, 0, (size_t)(mask_bottom - mask_top) * CANVAS_WIDTH * sizeof *mask);
     const char *main = caption->language == ORIGINAL || !caption->zh[0] ? caption->original : caption->zh;
     if (!main[0])
         main = caption->zh;
@@ -206,19 +230,37 @@ const uint8_t *hud_rasterize(const Caption *caption, bool speakers)
             GetTextExtentPoint32W(context, name, length - 1, &prefix);
     }
     content_height = bottom - top;
-    composite(top, prefix, secondary, caption->kind);
+    mask_top = max(0, top - 8);
+    mask_bottom = min(CANVAS_HEIGHT, bottom + 8);
+    composite(top, bottom, prefix, secondary, caption->kind);
     return rgba;
 }
 
 bool hud_init(Style options)
 {
+    AcquireSRWLockExclusive(&lifecycle);
     style = options;
+    bridge = (CanvasBridge){0};
+    memset(rows, 0, sizeof rows);
+    was_animated = false;
+    last_view = (EditorView){0};
+    last_channel = (Channel){0};
+    mask_top = rgba_top = 0;
+    mask_bottom = rgba_bottom = CANVAS_HEIGHT;
+    AcquireSRWLockExclusive(&guard);
+    current = (Scene){0};
+    viewport = (Geometry){0};
+    ReleaseSRWLockExclusive(&guard);
     HMODULE core = GetModuleHandleW(L"vise_core.dll");
-    if (!core)
-        return false;
-    GetBridge get = (GetBridge)(void *)GetProcAddress(core, "vise_core_get_ui_bridge");
-    return get && get(&bridge, sizeof bridge) && bridge.size >= sizeof bridge &&
-        bridge.create && bridge.update && bridge.draw && bridge.destroy;
+    bool ok = false;
+    if (core) {
+        GetBridge get = (GetBridge)(void *)GetProcAddress(core, "vise_core_get_ui_bridge");
+        ok = get && get(&bridge, sizeof bridge) && bridge.size >= sizeof bridge &&
+            bridge.create && bridge.update && bridge.draw && bridge.destroy;
+    }
+    hud_ready = ok;
+    ReleaseSRWLockExclusive(&lifecycle);
+    return ok;
 }
 
 void hud_publish(const Scene *scene)
@@ -562,6 +604,24 @@ static void lyrics(const vise_draw_api_v1 *draw, Geometry *geometry, Scene *scen
     }
 }
 
+static bool same_editor_view(const EditorView *first, const EditorView *second)
+{
+    return first->open == second->open && first->undo == second->undo &&
+        first->redo == second->redo && first->failed == second->failed &&
+        first->cursor == second->cursor && first->group == second->group &&
+        first->hover == second->hover && first->panel_x == second->panel_x &&
+        first->panel_y == second->panel_y && first->mouse_x == second->mouse_x &&
+        first->mouse_y == second->mouse_y;
+}
+
+static bool same_channel(const Channel *first, const Channel *second)
+{
+    return first->horizontal == second->horizontal && first->vertical == second->vertical &&
+        first->size == second->size && first->opacity == second->opacity &&
+        first->language == second->language && first->enabled == second->enabled &&
+        first->color == second->color;
+}
+
 static void tools(const vise_draw_api_v1 *draw, const Geometry *geometry, const Scene *scene)
 {
     if (!create_surface())
@@ -575,8 +635,10 @@ static void tools(const vise_draw_api_v1 *draw, const Geometry *geometry, const 
         toolbox = bridge.create(bridge.ctx, CANVAS_WIDTH, CANVAS_HEIGHT);
     if (!toolbox)
         return;
-    if (memcmp(&last_view, &view, sizeof view) || memcmp(&last_channel, &channel, sizeof channel)) {
+    if (!same_editor_view(&last_view, &view) || !same_channel(&last_channel, &channel)) {
         memset(mask, 0, sizeof rgba);
+        mask_top = rgba_top = 0;
+        mask_bottom = rgba_bottom = CANVAS_HEIGHT;
         panel_render(context, fonts[4], fonts[2], &view, &channel);
         GdiFlush();
         for (unsigned pos = 0; pos < CANVAS_HEIGHT * CANVAS_WIDTH; ++pos) {
@@ -606,6 +668,11 @@ void VISE_CALL hud_draw(void *user, const vise_draw_api_v1 *draw)
     (void)user;
     if (!draw || draw->viewport_width <= 0 || draw->viewport_height <= 0)
         return;
+    AcquireSRWLockShared(&lifecycle);
+    if (!hud_ready) {
+        ReleaseSRWLockShared(&lifecycle);
+        return;
+    }
     AcquireSRWLockShared(&guard);
     Scene scene = current;
     Box previous_secondary = viewport.width == draw->viewport_width && viewport.height == draw->viewport_height
@@ -619,17 +686,22 @@ void VISE_CALL hud_draw(void *user, const vise_draw_api_v1 *draw)
     AcquireSRWLockExclusive(&guard);
     viewport = geometry;
     ReleaseSRWLockExclusive(&guard);
+    ReleaseSRWLockShared(&lifecycle);
 }
 
 void hud_close(void)
 {
+    AcquireSRWLockExclusive(&lifecycle);
+    hud_ready = false;
     memset(rows, 0, sizeof rows);
-    if (toolbox)
+    was_animated = false;
+    if (toolbox && bridge.destroy)
         bridge.destroy(bridge.ctx, toolbox);
     toolbox = 0;
-    last_view.open = false;
+    last_view = (EditorView){0};
+    last_channel = (Channel){0};
     for (unsigned index = 0; index < LANE_COUNT; ++index) {
-        if (layers[index].canvas)
+        if (layers[index].canvas && bridge.destroy)
             bridge.destroy(bridge.ctx, layers[index].canvas);
         layers[index] = (Layer){0};
     }
@@ -642,4 +714,12 @@ void hud_close(void)
         DeleteDC(context);
         context = NULL;
     }
+    bridge = (CanvasBridge){0};
+    mask_top = rgba_top = 0;
+    mask_bottom = rgba_bottom = CANVAS_HEIGHT;
+    AcquireSRWLockExclusive(&guard);
+    current = (Scene){0};
+    viewport = (Geometry){0};
+    ReleaseSRWLockExclusive(&guard);
+    ReleaseSRWLockExclusive(&lifecycle);
 }

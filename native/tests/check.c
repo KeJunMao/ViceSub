@@ -33,6 +33,8 @@ static uint8_t wave_objects[64][0x140];
 static uint32_t *wave_cursor;
 static bool skip_binding;
 static unsigned estimated_lines, cursor_lines, linked_lines, dialogue_changes;
+static uint32_t next_handle_id;
+static unsigned unregistered_tick, unregistered_hud, unregistered_key, unregistered_hooks;
 static void (*begin_frame)(int, int);
 static void (*end_frame)(unsigned, const char *);
 static float (*draw_opacity)(unsigned);
@@ -142,13 +144,15 @@ static vise_status_t hook(void *ctx, const vise_hook_desc_v1 *desc, vise_handle_
         current = desc->detour;
         *desc->original = (void *)playing;
     }
+    handle->id = ++next_handle_id;
+    handle->generation = 1;
     return VISE_OK;
 }
 
 static vise_status_t unhook(void *ctx, vise_handle_t handle)
 {
-    (void)ctx;
-    (void)handle;
+    assert(!ctx && vise_handle_valid(handle));
+    ++unregistered_hooks;
     return VISE_OK;
 }
 
@@ -254,6 +258,15 @@ static vise_status_t on_tick(void *ctx, vise_tick_fn callback, void *user, vise_
 {
     assert(!ctx && !user && handle);
     tick = callback;
+    handle->id = ++next_handle_id;
+    handle->generation = 1;
+    return VISE_OK;
+}
+
+static vise_status_t off_tick(void *ctx, vise_handle_t handle)
+{
+    assert(!ctx && vise_handle_valid(handle));
+    ++unregistered_tick;
     return VISE_OK;
 }
 
@@ -261,6 +274,15 @@ static vise_status_t on_hud(void *ctx, vise_hud_fn callback, void *user, vise_ha
 {
     assert(!ctx && !user && handle);
     hud = callback;
+    handle->id = ++next_handle_id;
+    handle->generation = 1;
+    return VISE_OK;
+}
+
+static vise_status_t off_hud(void *ctx, vise_handle_t handle)
+{
+    assert(!ctx && vise_handle_valid(handle));
+    ++unregistered_hud;
     return VISE_OK;
 }
 
@@ -268,6 +290,15 @@ static vise_status_t on_key(void *ctx, vise_key_fn callback, void *user, vise_ha
 {
     assert(!ctx && !user && handle);
     key = callback;
+    handle->id = ++next_handle_id;
+    handle->generation = 1;
+    return VISE_OK;
+}
+
+static vise_status_t off_key(void *ctx, vise_handle_t handle)
+{
+    assert(!ctx && vise_handle_valid(handle));
+    ++unregistered_key;
     return VISE_OK;
 }
 
@@ -371,6 +402,12 @@ static void editor_test(vise_draw_api_v1 *draw)
     Layout loaded;
     layout_read(&loaded, path);
     assert(!memcmp(&loaded, &defaults, sizeof loaded));
+    wchar_t stale[1100];
+    assert(swprintf(stale, 1100, L"%ls.%lu.tmp", path, GetCurrentProcessId()) > 0);
+    FILE *leftover = _wfopen(stale, L"wb");
+    assert(leftover);
+    fputs("stale", leftover);
+    fclose(leftover);
     assert(layout_save(&editor.draft, path));
     layout_read(&loaded, path);
     assert(!memcmp(&loaded, &editor.draft, sizeof loaded));
@@ -402,7 +439,20 @@ static void editor_test(vise_draw_api_v1 *draw)
     begin_frame(1920, 1080);
     hud_draw(NULL, draw);
     end_frame(5, NULL);
+    Caption tall = {.kind = NPC, .language = BILINGUAL, .alpha = 1,
+        .zh = "这是一段很长的第一行字幕，用来测试多行折行后的高度覆盖范围，看看高字幕切换到单行短字幕后上方是否残留像素。",
+        .original = "This is a long bilingual caption used to verify dirty region clearing when switching back to a short single line."};
+    assert(hud_rasterize(&tall, false));
+    Caption short_line = {.kind = NPC, .language = CHINESE, .alpha = 1, .zh = "短句"};
+    const uint8_t *pixels = hud_rasterize(&short_line, false);
+    assert(pixels);
+    for (int row = 0; row < 120; ++row)
+        for (int col = 0; col < CANVAS_WIDTH; ++col)
+            assert(pixels[(row * CANVAS_WIDTH + col) * 4 + 3] == 0);
     hud_close();
+    begin_frame(1920, 1080);
+    hud_draw(NULL, draw);
+    end_frame(0, NULL);
 }
 
 static void expect_draws(vise_draw_api_v1 *draw, unsigned expected)
@@ -628,7 +678,9 @@ static void plugin_test(void)
     vise_plugin_entry_fn init = (vise_plugin_entry_fn)(void *)GetProcAddress(plugin, "vise_plugin_init");
     vise_plugin_shutdown_fn stop = (vise_plugin_shutdown_fn)(void *)GetProcAddress(plugin, "vise_plugin_shutdown");
     vise_host_api_v1 api = {.size = sizeof api, .abi_major = VISE_ABI_MAJOR, .abi_minor = VISE_ABI_MINOR,
-        .log = output, .register_tick = on_tick, .register_hud = on_hud, .register_key = on_key,
+        .log = output, .register_tick = on_tick, .unregister_tick = off_tick,
+        .register_hud = on_hud, .unregister_hud = off_hud,
+        .register_key = on_key, .unregister_key = off_key,
         .target_image = image, .register_hook = hook, .unregister_hook = unhook, .invoke_native = invoke};
     vise_plugin_info_v1 info = {0};
     assert(init && stop && init(&api, &info) == VISE_OK);
@@ -828,7 +880,9 @@ static void plugin_test(void)
     puts("Function keys F1-F24 ignored with and without active lyrics");
     radio_on = started = false;
     expect_draws(&draw, 0);
+    unregistered_tick = unregistered_hud = unregistered_key = unregistered_hooks = 0;
     stop(&api);
+    assert(unregistered_tick == 1 && unregistered_hud == 1 && unregistered_key == 1 && unregistered_hooks == 4);
     FreeLibrary(plugin);
     skip_binding = true;
     plugin = LoadLibraryW(L"dist\\ViceSubNative.asi");
@@ -854,7 +908,9 @@ static void plugin_test(void)
     expect_draws(&draw, 1);
     wave_cursor[1] = UINT32_MAX;
     expect_draws(&draw, 0);
+    unregistered_tick = unregistered_hud = unregistered_key = unregistered_hooks = 0;
     stop(&api);
+    assert(unregistered_tick == 1 && unregistered_hud == 1 && unregistered_key == 1 && unregistered_hooks == 3);
     FreeLibrary(plugin);
     skip_binding = false;
     editor_test(&draw);
@@ -1719,6 +1775,7 @@ static void verify_game(const wchar_t *path, const wchar_t *log)
 int wmain(int argc, wchar_t **argv)
 {
     assert(profile_read(L"build\\on") == 1);
+    assert(profile_read(L"build\\on\\bin") == 1);
     assert(profile_read(L"build\\off") == 0);
     assert(profile_read(L"build\\invalid") == -1);
     assert(profile_read(L"build\\missing") == -1);

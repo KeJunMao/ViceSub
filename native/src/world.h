@@ -13,3 +13,4 @@ typedef struct {
 bool world_radio(const vise_host_api_v1 *api, VehicleRadio *radio);
 bool world_incident(const vise_host_api_v1 *api);
 void world_sample(const vise_host_api_v1 *api, Playback *player, Catalog *catalog, unsigned radius, Report report);
+void world_reset(void);
