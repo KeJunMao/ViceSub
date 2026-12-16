@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -50,7 +51,7 @@ func TestRecapDay(t *testing.T) {
 		t.Fatal("could not retrieve first entry", err, page)
 	}
 	t.Log("search for the first line", time.Since(begin))
-	path := recap.file.Name()
+	path := recap.store.name()
 	recap.Reset()
 	if _, err := os.Stat(path); !os.IsNotExist(err) || recap.Len() != 0 || recap.Counts != [Count]int{} {
 		t.Fatal("session survived reset", err)
@@ -85,7 +86,7 @@ func TestRecapPages(t *testing.T) {
 	for index := range 1450 {
 		recap.Append(Entry{Kind: Kind(index % int(Count)), Title: fmt.Sprint(index), Role: Officer})
 	}
-	frozen := recap.RecapSnapshot
+	frozen := recap.Snapshot()
 	for range 600 {
 		recap.Append(Entry{Kind: NPC})
 	}
@@ -137,7 +138,7 @@ func TestRecapWriteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	file.Close()
-	recap.file = file
+	recap.store = &recapStore{file: file}
 	for range 10 * recapBlock {
 		recap.Append(Entry{Kind: Music})
 	}
@@ -170,7 +171,7 @@ func TestRecap(t *testing.T) {
 	observe(5)
 	observe(7)
 	observe(15)
-	if recap.Len() != 2 || recap.recent[0].Title != "Night" || recap.recent[1].Cue.Start != 6 || recap.Counts[Music] != 2 || recap.file != nil {
+	if recap.Len() != 2 || recap.recent[0].Title != "Night" || recap.recent[1].Cue.Start != 6 || recap.Counts[Music] != 2 || recap.store != nil {
 		t.Fatal("did not distinguish a repeated lyric from a held cue", recap.recent)
 	}
 	plays = Plays{}
@@ -309,4 +310,36 @@ func TestRecapConcurrentSubtitles(t *testing.T) {
 	if recap.recent[3].Role != DispatchCenter || recap.recent[4].Role != Officer || recap.recent[4].Time != second.Start {
 		t.Fatal("dispatch not recorded in display order", recap.recent)
 	}
+}
+
+func TestRecapSnapshotConcurrentReset(t *testing.T) {
+	var recap Recap
+	t.Cleanup(recap.Reset)
+	for index := range 1200 {
+		recap.Append(Entry{Kind: NPC, Cue: Cue{Chinese: fmt.Sprintf("第%d句", index)}})
+	}
+	snapshot := recap.Snapshot()
+	var group sync.WaitGroup
+	for range 4 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for range 20 {
+				page, err := snapshot.Page(t.Context(), RecapCursor{}, func(Entry) bool { return true })
+				if err != nil && !errors.Is(err, os.ErrClosed) {
+					t.Errorf("unexpected snapshot read error: %v", err)
+					return
+				}
+				if err == nil && len(page.Entries) == 0 {
+					t.Errorf("unexpected empty page")
+					return
+				}
+			}
+		}()
+	}
+	for index := range 600 {
+		recap.Append(Entry{Kind: Radio, Cue: Cue{Chinese: fmt.Sprintf("新增%d", index)}})
+	}
+	recap.Reset()
+	group.Wait()
 }

@@ -52,7 +52,7 @@ func (view view) recapResults(cx *core.Scope, selected *core.Signal[sub.Kind], s
 		}
 		query := filter.GetUntracked()
 		ctx := cx.Context()
-		snapshot := view.recap.RecapSnapshot
+		snapshot := view.recap.Snapshot()
 		show := func(page sub.RecapPage, err error) {
 			if ctx.Err() != nil || target != cursor.GetUntracked() || query != filter.GetUntracked() {
 				return
@@ -160,12 +160,17 @@ func (view view) recapPanel(cx *core.Scope) core.Node {
 	feed := flexible(row(field), body)
 	feed.Style.Gap, feed.Style.Padding, feed.Style.Background, feed.Style.CornerRadius = 10, core.All(14), view.panel, 14
 	earlier := view.link("更早", lucide.ChevronLeft(), func() {
-		cursor.Set(&sub.RecapCursor{Before: rows.GetUntracked().Entries[0].ID})
+		entries := rows.GetUntracked().Entries
+		if len(entries) > 0 {
+			cursor.Set(&sub.RecapCursor{Before: entries[0].ID})
+		}
 	})
 	earlier.Disabled = func() bool { return !rows.Get().Earlier }
 	later := view.link("更新", lucide.ChevronRight(), func() {
 		entries := rows.GetUntracked().Entries
-		cursor.Set(&sub.RecapCursor{After: entries[len(entries)-1].ID})
+		if len(entries) > 0 {
+			cursor.Set(&sub.RecapCursor{After: entries[len(entries)-1].ID})
+		}
 	})
 	later.Disabled = func() bool { return !rows.Get().Later }
 	latest := view.link("最新", nil, func() { cursor.Set(&sub.RecapCursor{}) })

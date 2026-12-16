@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -81,6 +82,22 @@ func wrapCaption(draw *core.Drawing, content string, width, size float32) captio
 	return block
 }
 
+func splitRolePrefix(text, prefix string) (string, string, string) {
+	var matched int
+	for matched < len(text) && matched < len(prefix) {
+		tr, tw := utf8.DecodeRuneInString(text[matched:])
+		pr, pw := utf8.DecodeRuneInString(prefix[matched:])
+		if tr != pr || tw != pw {
+			break
+		}
+		matched += tw
+	}
+	if matched == 0 {
+		return "", text, ""
+	}
+	return text[:matched], text[matched:], strings.TrimLeft(prefix[matched:], " ")
+}
+
 func (block captionBlock) paint(draw *core.Drawing, left, top, opacity float32, color core.Color) {
 	if opacity <= 0 {
 		return
@@ -93,12 +110,13 @@ func (block captionBlock) paint(draw *core.Drawing, left, top, opacity float32, 
 		draw.StrokeText(line.text, left, center+size*.022, line.font)
 		start := left
 		if prefix := block.role.prefix; prefix != "" {
-			length := min(len(prefix), len(line.text))
-			part := line.text[:length]
-			draw.SetFillColor(block.role.color).FillText(part, left, center, line.font).SetFillColor(color)
-			start += draw.MeasureText(part, line.font)
-			line.text = line.text[length:]
-			block.role.prefix = strings.TrimLeft(prefix[length:], " ")
+			part, rest, remaining := splitRolePrefix(line.text, prefix)
+			if part != "" {
+				draw.SetFillColor(block.role.color).FillText(part, left, center, line.font).SetFillColor(color)
+				start += draw.MeasureText(part, line.font)
+			}
+			line.text = rest
+			block.role.prefix = remaining
 		}
 		if line.text != "" {
 			draw.FillText(line.text, start, center, line.font)

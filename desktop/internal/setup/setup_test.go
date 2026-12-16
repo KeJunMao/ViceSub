@@ -278,6 +278,15 @@ func TestUpgrade(t *testing.T) {
 	if err := install(plan, server.URL+"/good"); err != nil {
 		t.Fatal(err)
 	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".old-") {
+			t.Fatalf("upgrade left backup directory behind: %s", entry.Name())
+		}
+	}
 	for _, release := range []Release{{}, next, {Version: "2026.12.06"}} {
 		current := release.Scan(root, nil, nil).Items[0]
 		if current.Installed != updated.Version || current.Pending() {

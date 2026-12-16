@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"vicesub/internal/live"
 	"vicesub/internal/setup"
@@ -997,5 +998,41 @@ func TestVisualCardsAndOverlayDelay(t *testing.T) {
 	animDelay, ok := nextOverlayDelay(start.Add(2*time.Second), plays, sub.DispatchQueue{}, styles, dispatchFrame{remaining: 0.5})
 	if !ok || animDelay != time.Second/60 {
 		t.Fatalf("dispatch motion did not schedule 60 Hz: (%v, %v)", animDelay, ok)
+	}
+}
+
+func TestRolePrefixUTF8Wrap(t *testing.T) {
+	part, rest, remaining := splitRolePrefix("空中", "空中调度：")
+	if part != "空中" || rest != "" || remaining != "调度：" || !utf8.ValidString(part) || !utf8.ValidString(remaining) {
+		t.Fatalf("unexpected first wrap split: %q %q %q", part, rest, remaining)
+	}
+	part, rest, remaining = splitRolePrefix("调度：已到达", remaining)
+	if part != "调度：" || rest != "已到达" || remaining != "" {
+		t.Fatalf("unexpected second wrap split: %q %q %q", part, rest, remaining)
+	}
+	part, rest, remaining = splitRolePrefix("Officer:", "Officer: ")
+	if part != "Officer:" || rest != "" || remaining != "" {
+		t.Fatalf("unexpected trimmed space split: %q %q %q", part, rest, remaining)
+	}
+	block := captionBlock{
+		lines: []captionLine{
+			{text: "空中", font: core.Font{Size: 20}, step: 24},
+			{text: "调度：目标在海岸线", font: core.Font{Size: 20}, step: 24},
+		},
+		role: dispatchLabels[sub.AirDispatch],
+	}
+	draw := core.NewDrawing(nil)
+	block.paint(draw, 0, 0, 1, tint("#FFFFFF"))
+	var runs []string
+	for _, op := range draw.Ops {
+		if op.Kind == core.DrawFillText {
+			if !utf8.ValidString(op.Text) {
+				t.Fatalf("invalid UTF-8 run: %q", op.Text)
+			}
+			runs = append(runs, op.Text)
+		}
+	}
+	if strings.Join(runs, "|") != "空中|调度：|目标在海岸线" {
+		t.Fatalf("unexpected wrapped runs: %v", runs)
 	}
 }
