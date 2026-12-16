@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -81,6 +82,22 @@ func wrapCaption(draw *core.Drawing, content string, width, size float32) captio
 	return block
 }
 
+func splitRolePrefix(text, prefix string) (string, string, string) {
+	var matched int
+	for matched < len(text) && matched < len(prefix) {
+		tr, tw := utf8.DecodeRuneInString(text[matched:])
+		pr, pw := utf8.DecodeRuneInString(prefix[matched:])
+		if tr != pr || tw != pw {
+			break
+		}
+		matched += tw
+	}
+	if matched == 0 {
+		return "", text, ""
+	}
+	return text[:matched], text[matched:], strings.TrimLeft(prefix[matched:], " ")
+}
+
 func (block captionBlock) paint(draw *core.Drawing, left, top, opacity float32, color core.Color) {
 	if opacity <= 0 {
 		return
@@ -93,12 +110,13 @@ func (block captionBlock) paint(draw *core.Drawing, left, top, opacity float32, 
 		draw.StrokeText(line.text, left, center+size*.022, line.font)
 		start := left
 		if prefix := block.role.prefix; prefix != "" {
-			length := min(len(prefix), len(line.text))
-			part := line.text[:length]
-			draw.SetFillColor(block.role.color).FillText(part, left, center, line.font).SetFillColor(color)
-			start += draw.MeasureText(part, line.font)
-			line.text = line.text[length:]
-			block.role.prefix = strings.TrimLeft(prefix[length:], " ")
+			part, rest, remaining := splitRolePrefix(line.text, prefix)
+			if part != "" {
+				draw.SetFillColor(block.role.color).FillText(part, left, center, line.font).SetFillColor(color)
+				start += draw.MeasureText(part, line.font)
+			}
+			line.text = rest
+			block.role.prefix = remaining
 		}
 		if line.text != "" {
 			draw.FillText(line.text, start, center, line.font)
@@ -319,12 +337,69 @@ func panelFrame(area win.Area, displays []core.DisplayInfo) core.WindowFrame {
 	return result
 }
 
+func hasVisibleCaption(cards sub.Cards, styles sub.Styles) bool {
+	for kind := range sub.Count {
+		card, style := cards[kind], styles[kind]
+		if kind == sub.Police {
+			if captionOpacity(style, 1) <= 0 {
+				continue
+			}
+			for _, message := range dispatchMessages(card) {
+				if message.Opacity > 0 && message.Text != "" {
+					return true
+				}
+			}
+			continue
+		}
+		if captionOpacity(style, card.Opacity) > 0 && (card.Lines[0] != "" || card.Lines[1] != "" || card.Lines[2] != "") {
+			return true
+		}
+	}
+	return false
+}
+
+func sameVisualCards(left, right sub.Cards) bool {
+	for kind := range sub.Count {
+		a, b := left[kind], right[kind]
+		if a.Lines != b.Lines || a.Role != b.Role || a.Opacity != b.Opacity || a.Shift != b.Shift {
+			return false
+		}
+		for index := range a.Dispatch {
+			x, y := a.Dispatch[index], b.Dispatch[index]
+			if x.Text != y.Text || x.Role != y.Role || x.Opacity != y.Opacity {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func nextOverlayDelay(now time.Time, plays sub.Plays, dispatch sub.DispatchQueue, styles sub.Styles, animation dispatchFrame) (time.Duration, bool) {
+	if animation.remaining > 0 || animation.outgoing > 0 {
+		return time.Second / 60, true
+	}
+	wait, ok := plays.NextChange(now, styles)
+	if dispatchWait, dispatchOK := dispatch.NextChange(now, styles[sub.Police]); dispatchOK && (!ok || dispatchWait < wait) {
+		wait, ok = dispatchWait, true
+	}
+	if !ok {
+		return 0, false
+	}
+	if wait <= 0 {
+		return time.Second / 40, true
+	}
+	return max(time.Millisecond, wait+time.Millisecond), true
+}
+
 func (app *application) overlay() {
-	cards := core.NewSignal(app.cx, sub.Cards{})
+	cards := core.NewSignalFunc(app.cx, sub.Cards{}, sameVisualCards)
 	transition := core.NewSignal(app.cx, dispatchFrame{})
 	var motion dispatchMotion
 	origin := time.Now()
 	frame := core.NewSignal(app.cx, core.WindowFrame{})
+	excludeCapture := core.NewMemo(app.cx, func() bool {
+		return app.config.Get().ExcludeFromCapture
+	})
 	var panel *desktop.Window
 	editor := core.NewSignal(app.cx, (*gameEditor)(nil))
 	app.activeEditor = editor
@@ -356,9 +431,24 @@ func (app *application) overlay() {
 			editor.Set(nil)
 			session.window.Close()
 		}
+		initialFrame := frame.GetUntracked()
+		initialExclude := excludeCapture.GetUntracked()
 		session.window = desktop.OpenPanel(app.cx, desktop.PanelOptions{Transparent: true, HideOnBlur: true,
-			NoAnimation: true, Frame: frame.GetUntracked()}, func(cx *core.Scope) core.Node {
-			cx.Effect(func() { desktop.SetWindowFrame(cx, frame.Get()) })
+			NoAnimation: true, ExcludeFromCapture: initialExclude, Frame: initialFrame}, func(cx *core.Scope) core.Node {
+			appliedFrame := initialFrame
+			cx.Effect(func() {
+				if next := frame.Get(); next != appliedFrame {
+					appliedFrame = next
+					desktop.SetWindowFrame(cx, next)
+				}
+			})
+			appliedExclude := initialExclude
+			cx.Effect(func() {
+				if next := excludeCapture.Get(); next != appliedExclude {
+					appliedExclude = next
+					desktop.SetWindowExcludedFromCapture(cx, next)
+				}
+			})
 			return session.content(cx, app)
 		})
 		if session.window == nil {
@@ -423,10 +513,27 @@ func (app *application) overlay() {
 		if visible {
 			frame.Set(panelFrame(status.Area, app.cx.Env().Displays()))
 		}
-		if visible && panel == nil {
+		animation := motion.frame(next[sub.Police], now.Sub(origin))
+		showPanel := visible && active == nil && (!config.ExcludeFromCapture || hasVisibleCaption(next, config.Styles) || animation.remaining > 0 || animation.outgoing > 0)
+		if showPanel && panel == nil {
+			initialFrame := frame.GetUntracked()
+			initialExclude := excludeCapture.GetUntracked()
 			panel = desktop.OpenPanel(app.cx, desktop.PanelOptions{Transparent: true, NoActivate: true, NoAnimation: true,
-				PointerEvents: desktop.WindowPointerNone, Frame: frame.GetUntracked()}, func(cx *core.Scope) core.Node {
-				cx.Effect(func() { desktop.SetWindowFrame(cx, frame.Get()) })
+				PointerEvents: desktop.WindowPointerNone, ExcludeFromCapture: initialExclude, Frame: initialFrame}, func(cx *core.Scope) core.Node {
+				appliedFrame := initialFrame
+				cx.Effect(func() {
+					if next := frame.Get(); next != appliedFrame {
+						appliedFrame = next
+						desktop.SetWindowFrame(cx, next)
+					}
+				})
+				appliedExclude := initialExclude
+				cx.Effect(func() {
+					if next := excludeCapture.Get(); next != appliedExclude {
+						appliedExclude = next
+						desktop.SetWindowExcludedFromCapture(cx, next)
+					}
+				})
 				var layers []core.Node
 				for kind := range sub.Count {
 					layers = append(layers, subtitle(kind, func() sub.Style { return app.config.Get().Styles[kind] }, func() sub.Card { return cards.Get()[kind] }, 0, transition))
@@ -434,7 +541,6 @@ func (app *application) overlay() {
 				return core.View{TestID: "hud", Style: core.Style{FlexGrow: 1}, Children: layers}
 			})
 		}
-		animation := motion.frame(next[sub.Police], now.Sub(origin))
 		transition.Set(animation)
 		cards.Set(next)
 		if active != nil && active.editor != nil && active.editor.focus.GetUntracked() {
@@ -443,19 +549,23 @@ func (app *application) overlay() {
 			preview[sub.Police] = status.Dispatch.View(now, styles[sub.Police])
 			active.live.Set(preview)
 		}
-		if visible && panel != nil && active == nil {
+		if showPanel && panel != nil {
 			if !panel.Visible() {
 				panel.Show()
 			}
 		} else if panel != nil && panel.Visible() {
 			panel.Hide()
 		}
-		if (status.Plays != (sub.Plays{}) || status.Dispatch.Active()) && !app.paused.GetUntracked() {
-			interval := time.Second / 40
-			if animation.remaining > 0 || animation.outgoing > 0 {
-				interval = time.Second / 60
+		if !app.paused.GetUntracked() {
+			delay, scheduled := nextOverlayDelay(now, status.Plays, status.Dispatch, config.Styles, animation)
+			if active != nil && active.editor != nil && active.editor.focus.GetUntracked() {
+				if previewDelay, ok := nextOverlayDelay(now, status.Plays, status.Dispatch, active.editor.config.GetUntracked().Styles, animation); ok && (!scheduled || previewDelay < delay) {
+					delay, scheduled = previewDelay, true
+				}
 			}
-			stop = app.cx.AfterFunc(interval, update)
+			if scheduled {
+				stop = app.cx.AfterFunc(delay, update)
+			}
 		}
 	}
 	app.cx.Effect(func() {

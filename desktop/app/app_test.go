@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"vicesub/internal/live"
 	"vicesub/internal/setup"
@@ -890,4 +891,148 @@ func TestDispatchSettings(t *testing.T) {
 	app.Press("role:button 恢复默认")
 	app.Find("text:0 秒")
 	app.Find("label:/调度中心：附近有巡逻车吗/")
+}
+
+func TestOverlayExcludeFromCapture(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless capture exclusion test")
+	}
+	var model *application
+	app := nsgotest.StartApp(t, func(root *core.Scope) {
+		root.SetMainView(func(cx *core.Scope) core.Node {
+			model = newApplication(cx, false)
+			return model.layout()
+		})
+	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, CanExcludeFromCapture: true}), nsgotest.Size(1220, 760))
+	if model.config.GetUntracked().ExcludeFromCapture {
+		t.Fatal("capture exclusion should default to off")
+	}
+	app.Press("role:button 设置")
+	app.Press("role:switch 防插帧/录屏捕获")
+	app.Press("role:button 关闭")
+	raw, _ := app.Storage().GetItem("studio")
+	var saved preferences
+	if err := json.Unmarshal([]byte(raw), &saved); err != nil || !saved.ExcludeFromCapture {
+		t.Fatalf("did not persist ExcludeFromCapture: %v %+v", err, saved)
+	}
+	area := win.Area{Left: 100, Top: 80, Width: 1440, Height: 810}
+	app.Post(func() { model.status.Set(live.Status{PID: 42, Area: area}) })
+	app.Advance(100 * time.Millisecond)
+	if len(app.Surfaces()) != 1 {
+		t.Fatalf("opened HUD panel during silence with ExcludeFromCapture enabled: %d surfaces", len(app.Surfaces()))
+	}
+	playing := live.Status{PID: 42, Area: area}
+	playing.Plays[sub.Radio] = sub.Play{Start: time.Now().Add(-time.Second), Track: &sub.Track{Duration: 30, Cues: []sub.Cue{{End: 30, Chinese: "测试字幕"}}}}
+	app.Post(func() { model.status.Set(playing) })
+	app.Advance(100 * time.Millisecond)
+	panel := app.Surface("id:hud")
+	if !panel.Config().ExcludeFromCapture {
+		t.Fatal("HUD panel did not enable ExcludeFromCapture")
+	}
+	beforeSilence := len(panel.Window())
+	app.Post(func() { model.status.Set(live.Status{PID: 42, Area: area}) })
+	app.Advance(100 * time.Millisecond)
+	hidden := false
+	for _, req := range panel.Window()[beforeSilence:] {
+		if req.Action == nsgotest.WindowHide {
+			hidden = true
+		}
+	}
+	if !hidden {
+		t.Fatalf("HUD panel did not hide during silence with ExcludeFromCapture enabled: %+v", panel.Window()[beforeSilence:])
+	}
+	beforeToggle := len(panel.Window())
+	app.Post(func() {
+		cfg := model.config.GetUntracked()
+		cfg.ExcludeFromCapture = false
+		model.config.Set(cfg)
+	})
+	app.Advance(100 * time.Millisecond)
+	toggledOff, shownAgain := false, false
+	for _, req := range panel.Window()[beforeToggle:] {
+		if req.Action == nsgotest.WindowSetExcludedFromCapture && !req.On {
+			toggledOff = true
+		}
+		if req.Action == nsgotest.WindowShow {
+			shownAgain = true
+		}
+	}
+	if !toggledOff || !shownAgain {
+		t.Fatalf("disabling ExcludeFromCapture did not update affinity and restore visibility: %+v", panel.Window()[beforeToggle:])
+	}
+	app.Post(func() {
+		cfg := model.config.GetUntracked()
+		cfg.ExcludeFromCapture = true
+		model.config.Set(cfg)
+	})
+	app.Advance(50 * time.Millisecond)
+	app.Press("role:button 游戏内编辑")
+	app.Advance(50 * time.Millisecond)
+	editorPanel := app.Surface("id:game-editor")
+	if !editorPanel.Config().ExcludeFromCapture {
+		t.Fatal("game editor panel did not enable ExcludeFromCapture")
+	}
+}
+
+func TestVisualCardsAndOverlayDelay(t *testing.T) {
+	start := time.Unix(500, 0)
+	styles := sub.Defaults()
+	track := &sub.Track{Duration: 20, Cues: []sub.Cue{{Start: 0, End: 10, Chinese: "保持静止"}}}
+	first := (sub.Plays{sub.Radio: {Track: track, Start: start}}).View(start.Add(2*time.Second), styles)
+	jittered := (sub.Plays{sub.Radio: {Track: track, Start: start.Add(5 * time.Millisecond)}}).View(start.Add(2*time.Second), styles)
+	if first == jittered {
+		t.Fatal("expected internal play timestamp to differ")
+	}
+	if !sameVisualCards(first, jittered) {
+		t.Fatal("visual card equality treated play start jitter as a repaint")
+	}
+	plays := sub.Plays{sub.Radio: {Track: track, Start: start}}
+	delay, ok := nextOverlayDelay(start.Add(2*time.Second), plays, sub.DispatchQueue{}, styles, dispatchFrame{})
+	if !ok || delay < 7*time.Second {
+		t.Fatalf("static caption scheduled aggressive wakeup: (%v, %v)", delay, ok)
+	}
+	fadeDelay, ok := nextOverlayDelay(start.Add(9950*time.Millisecond), plays, sub.DispatchQueue{}, styles, dispatchFrame{})
+	if !ok || fadeDelay != time.Second/40 {
+		t.Fatalf("fade-out did not schedule 40 Hz: (%v, %v)", fadeDelay, ok)
+	}
+	animDelay, ok := nextOverlayDelay(start.Add(2*time.Second), plays, sub.DispatchQueue{}, styles, dispatchFrame{remaining: 0.5})
+	if !ok || animDelay != time.Second/60 {
+		t.Fatalf("dispatch motion did not schedule 60 Hz: (%v, %v)", animDelay, ok)
+	}
+}
+
+func TestRolePrefixUTF8Wrap(t *testing.T) {
+	part, rest, remaining := splitRolePrefix("空中", "空中调度：")
+	if part != "空中" || rest != "" || remaining != "调度：" || !utf8.ValidString(part) || !utf8.ValidString(remaining) {
+		t.Fatalf("unexpected first wrap split: %q %q %q", part, rest, remaining)
+	}
+	part, rest, remaining = splitRolePrefix("调度：已到达", remaining)
+	if part != "调度：" || rest != "已到达" || remaining != "" {
+		t.Fatalf("unexpected second wrap split: %q %q %q", part, rest, remaining)
+	}
+	part, rest, remaining = splitRolePrefix("Officer:", "Officer: ")
+	if part != "Officer:" || rest != "" || remaining != "" {
+		t.Fatalf("unexpected trimmed space split: %q %q %q", part, rest, remaining)
+	}
+	block := captionBlock{
+		lines: []captionLine{
+			{text: "空中", font: core.Font{Size: 20}, step: 24},
+			{text: "调度：目标在海岸线", font: core.Font{Size: 20}, step: 24},
+		},
+		role: dispatchLabels[sub.AirDispatch],
+	}
+	draw := core.NewDrawing(nil)
+	block.paint(draw, 0, 0, 1, tint("#FFFFFF"))
+	var runs []string
+	for _, op := range draw.Ops {
+		if op.Kind == core.DrawFillText {
+			if !utf8.ValidString(op.Text) {
+				t.Fatalf("invalid UTF-8 run: %q", op.Text)
+			}
+			runs = append(runs, op.Text)
+		}
+	}
+	if strings.Join(runs, "|") != "空中|调度：|目标在海岸线" {
+		t.Fatalf("unexpected wrapped runs: %v", runs)
+	}
 }

@@ -154,3 +154,89 @@ func (plays Plays) View(now time.Time, styles Styles) Cards {
 	}
 	return cards
 }
+
+func (plays Plays) NextChange(now time.Time, styles Styles) (time.Duration, bool) {
+	var earliest time.Duration
+	pending := false
+	consider := func(seconds float64) {
+		if seconds <= 0 {
+			earliest, pending = 0, true
+			return
+		}
+		wait := time.Duration(seconds * float64(time.Second))
+		if !pending || wait < earliest {
+			earliest, pending = wait, true
+		}
+	}
+	for kind, play := range plays {
+		style := styles[kind]
+		if Kind(kind) == Police || play.Track == nil || !style.Enabled {
+			continue
+		}
+		cues := play.Track.Cues
+		if len(cues) == 0 {
+			continue
+		}
+		elapsed := now.Sub(play.Start).Seconds() - float64(style.Offset)/1000
+		index := sort.Search(len(cues), func(index int) bool { return cues[index].Start > elapsed }) - 1
+		if Kind(kind) == Music {
+			if elapsed < 0 {
+				consider(-elapsed)
+				continue
+			}
+			if elapsed >= play.Track.Duration {
+				continue
+			}
+			if index < 0 {
+				consider(min(cues[0].Start, play.Track.Duration) - elapsed)
+				continue
+			}
+			cue := cues[index]
+			if index > 0 && elapsed < cue.Start+.25 {
+				return 0, true
+			}
+			if index+1 == len(cues) && elapsed >= play.Track.Duration-.14 {
+				return 0, true
+			}
+			if elapsed < cue.End {
+				consider(cue.End - elapsed)
+			}
+			if index+1 < len(cues) && cues[index+1].Start > elapsed {
+				consider(cues[index+1].Start - elapsed)
+			}
+			if index+1 == len(cues) {
+				consider(play.Track.Duration - .14 - elapsed)
+			}
+			continue
+		}
+		if index < 0 {
+			consider(cues[0].Start - elapsed)
+			continue
+		}
+		cue := cues[index]
+		if elapsed < cue.End {
+			fade := min(.14, (cue.End-cue.Start)/3)
+			continuousPrev := index > 0 && cues[index-1].End >= cue.Start-.04
+			continuousNext := index+1 < len(cues) && cues[index+1].Start <= cue.End+.04
+			if !continuousPrev && fade > 0 && elapsed < cue.Start+fade {
+				return 0, true
+			}
+			leaveStart := cue.End
+			if continuousNext {
+				leaveStart = min(leaveStart, cues[index+1].Start)
+			}
+			if !continuousNext && fade > 0 {
+				leaveStart = cue.End - fade
+			}
+			if elapsed >= leaveStart {
+				return 0, true
+			}
+			consider(leaveStart - elapsed)
+			continue
+		}
+		if index+1 < len(cues) {
+			consider(cues[index+1].Start - elapsed)
+		}
+	}
+	return earliest, pending
+}

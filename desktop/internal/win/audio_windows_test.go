@@ -48,6 +48,21 @@ func TestStereoDownsampling(t *testing.T) {
 	if center[len(center)-1] != 0 || difference[len(difference)-1] != 0 {
 		t.Fatal("a silent packet retained previous audio")
 	}
+	filter.stereo(stereo[:64], 32)
+	filter.reset()
+	resetMid, resetSide := filter.stereo(stereo, frames)
+	if !slices.Equal(mid, resetMid) || !slices.Equal(side, resetSide) {
+		t.Fatal("reset filter did not match fresh downsampler")
+	}
+}
+
+func TestProcessAlive(t *testing.T) {
+	if alive, ok := ProcessAlive(uint32(os.Getpid())); !ok || !alive {
+		t.Fatalf("current process reported dead: alive=%v ok=%v", alive, ok)
+	}
+	if alive, ok := ProcessAlive(0); !ok || alive {
+		t.Fatalf("pid 0 reported alive: alive=%v ok=%v", alive, ok)
+	}
 }
 
 func TestActivationCancellation(t *testing.T) {
