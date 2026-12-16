@@ -47,12 +47,11 @@ def build(sdk, test, audio, log):
     compile_binary(sdk, sources, BUILD / "ViceSubNative.dll", shared=True)
     shutil.copyfile(BUILD / "ViceSubNative.dll", DIST / PLUGIN)
     shutil.copyfile(ROOT / "config/settings.ini", DIST / SETTINGS)
-    checksums = {}
-    for name in (PLUGIN, SETTINGS):
+    manifest = {"version": VERSION, "game": "1.0.2.1", "format": "VSNAT03"}
+    for key, name in (("sha256", PLUGIN), ("settings", SETTINGS)):
         with (DIST / name).open("rb") as stream:
-            checksums[name] = file_digest(stream, "sha256").hexdigest()
-    manifest = {"version": VERSION, "files": checksums}
-    (DIST / "package.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            manifest[key] = file_digest(stream, "sha256").hexdigest()
+    (DIST / "ViceSubNative/program.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8", newline="\n")
     if test:
         subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=ROOT, check=True)
         subprocess.run([sys.executable, "tests/fixture.py"], cwd=ROOT, check=True)

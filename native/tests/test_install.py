@@ -1,170 +1,139 @@
+from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 
-from tools import install, resources, setup
+from tests.smoke import rollback_id, run
+from tools import build, release
 
 
 class InstallTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        workspace = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(workspace.cleanup)
+        root = Path(workspace.name)
+        build.BUILD.mkdir(exist_ok=True)
+        stub = release.compile_installer()
+        plugin = b"MZtest"
+        defaults = b"defaults"
+        data = b"VSNAT03\0" + bytes(48)
+        info = dict(game="1.0.2.1", format="VSNAT03")
+        cls.code = {
+            build.PLUGIN: plugin, build.SETTINGS: defaults,
+            release.PROGRAM_INFO: json.dumps(dict(info, version=build.VERSION, sha256=sha256(plugin).hexdigest(),
+                                                  settings=sha256(defaults).hexdigest())).encode(),
+        }
+        cls.subtitles = {
+            release.INDEX: data,
+            release.CATALOG_INFO: json.dumps(dict(info, version="2026.1.1.1", sha256=sha256(data).hexdigest())).encode(),
+        }
+        cls.packages = release.package(stub, root, cls.code, cls.subtitles)
+        cls.full = cls.packages["Full"]
+        invalid = root / "invalid"
+        invalid.mkdir()
+        cls.damaged = release.package(stub, invalid, {**cls.code, build.PLUGIN: b"damaged"}, cls.subtitles)["Full"]
+
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.runner = Path(folder.name) / "测试 启动器"
-        self.source = Path(folder.name) / "dist"
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.runner = Path(workspace.name) / "模拟 启动器"
         self.plugins = self.runner / "plugins"
         self.plugins.mkdir(parents=True)
         (self.runner / "vise_core.dll").touch()
-        (self.source / "ViceSubNative").mkdir(parents=True)
-        (self.source / install.CATALOG).write_bytes(b"VSNAT03\0" + bytes(64))
-        (self.source / install.PLUGIN).write_bytes(b"plugin")
-        (self.source / install.SETTINGS).write_bytes(b"defaults")
-        self.index = self.plugins / install.CATALOG
-        self.plugin = self.plugins / install.PLUGIN
-        self.settings = self.plugins / install.SETTINGS
-        self.receipt = self.plugins / install.RECEIPT
-        self.audio = self.runner / "audio.rpf"
-        self.audio.touch()
-        self.enterContext(patch("tools.install.subprocess.check_output", return_value=b""))
+        self.backups = self.runner / "ViceSubNative-backups"
+        self.plugin = self.plugins / build.PLUGIN
+        self.index = self.plugins / release.INDEX
+        self.settings = self.plugins / build.SETTINGS
 
-    def test_fresh_install_repeat_and_undo(self):
-        backup = install.install(self.runner, self.source)
-        for name in install.FILES:
-            self.assertEqual((self.plugins / name).read_bytes(), (self.source / name).read_bytes())
-        self.assertIsNone(install.install(self.runner, self.source))
-        self.assertEqual(list((self.runner / install.BACKUPS).iterdir()), [backup])
-        reverse = install.restore(self.runner, backup.name)
-        self.assertFalse(any((self.plugins / name).exists() for name in install.MANAGED))
-        install.restore(self.runner, reverse.name)
-        self.assertEqual(self.plugin.read_bytes(), b"plugin")
+    def test_invalid_runner_and_existing_lock(self):
+        self.assertIn("VISE", run(self.full, self.plugins, success=False))
+        lock = self.runner / ".ViceSubNative.lock"
+        lock.touch()
+        run(self.full, self.runner, success=False)
+        self.assertTrue(lock.exists())
+        self.assertFalse(list(self.plugins.iterdir()))
 
-    def test_upgrade_and_restore_without_touching_preferences(self):
-        self.settings.parent.mkdir()
-        self.settings.write_bytes(b"custom")
+    def test_corrupted_package_does_not_modify_files(self):
+        self.assertIn("校验失败", run(self.damaged, self.runner, success=False))
+        self.assertFalse(self.backups.exists())
+        self.assertFalse(list(self.plugins.iterdir()))
+
+    def test_status_explains_companion_and_upgrade_without_writing(self):
+        self.assertIn("完整包", run(self.packages["Program"], self.runner, "--status"))
+        self.assertIn("将安装程序和字幕", run(self.full, self.runner, "--status"))
+        self.assertFalse(self.backups.exists() or list(self.plugins.iterdir()))
+        self.plugin.write_bytes(b"MZ[ViceSubNative] ready version=0.3.1 banks=10")
+        run(self.packages["Subtitles"], self.runner)
+        self.assertIn("只更新程序", run(self.full, self.runner, "--status"))
+        run(self.packages["Program"], self.runner)
+        self.assertIn("无需升级", run(self.full, self.runner, "--status"))
+        self.index.unlink()
+        self.assertIn("只更新字幕", run(self.full, self.runner, "--status"))
+
+    def test_failed_replacement_rolls_back_earlier_writes(self):
         self.plugin.write_bytes(b"old")
-        backup = install.install(self.runner, self.source)
-        self.assertEqual(self.settings.read_bytes(), b"custom")
-        self.assertEqual(self.plugin.read_bytes(), b"plugin")
-        self.settings.write_bytes(b"edited")
-        install.restore(self.runner, backup.name)
+        with self.plugin.open("rb"):
+            run(self.full, self.runner, success=False)
         self.assertEqual(self.plugin.read_bytes(), b"old")
-        self.assertEqual(self.settings.read_bytes(), b"edited")
-        self.assertFalse(self.index.exists())
+        self.assertFalse(self.index.exists() or self.settings.exists())
+        self.assertFalse(list(self.runner.glob(".ViceSubNative*")))
+        run(self.full, self.runner)
+        self.assertTrue(self.index.exists())
 
-    def test_uninstall_is_reversible_and_scoped(self):
-        install.install(self.runner, self.source)
-        other = self.plugins / "other.asi"
-        other.touch()
-        backup = install.uninstall(self.runner)
-        self.assertTrue(self.settings.exists() and other.is_file())
-        self.assertFalse(self.index.exists() or self.plugin.exists())
-        self.assertIsNone(install.uninstall(self.runner))
-        install.restore(self.runner, backup.name)
-        self.assertTrue(self.plugin.is_file() and self.index.is_file())
-
-    def test_failure_reverts_earlier_changes(self):
-        original = Path.replace
-
-        def fail_plugin(path, destination):
-            if destination == self.plugin:
-                raise PermissionError("in use")
-            return original(path, destination)
-
-        with patch.object(Path, "replace", fail_plugin), self.assertRaises(PermissionError):
-            install.install(self.runner, self.source)
-        self.assertFalse(any((self.plugins / name).exists() for name in install.MANAGED))
-        self.assertFalse((self.runner / ".ViceSubNative.lock").exists())
-
-    def test_restore_rejects_tampering_and_unmanaged_paths(self):
-        self.plugin.write_bytes(b"before")
-        backup = install.install(self.runner, self.source)
-        (backup / install.PLUGIN).write_bytes(b"changed")
-        with self.assertRaises(ValueError):
-            install.restore(self.runner, backup.name)
-        (backup / "manifest.json").write_text('{"../other": null}', encoding="utf-8")
-        with self.assertRaises(ValueError):
-            install.restore(self.runner, backup.name)
-        with self.assertRaises(ValueError):
-            install.restore(self.runner, "../outside")
-        self.assertEqual(self.plugin.read_bytes(), b"plugin")
-
-    def test_incomplete_source_does_not_touch_installation(self):
+    def test_backup_tampering_and_path_traversal(self):
         self.plugin.write_bytes(b"old")
-        (self.source / install.CATALOG).write_bytes(b"VSNAT03\0")
-        with self.assertRaises(ValueError):
-            install.install(self.runner, self.source)
-        self.assertEqual(self.plugin.read_bytes(), b"old")
+        identifier = rollback_id(run(self.full, self.runner))
+        backup = self.backups / identifier
+        (backup / build.PLUGIN).write_bytes(b"changed")
+        self.assertIn("校验", run(self.full, self.runner, "--restore", identifier, success=False))
+        (backup / "manifest.json").write_text('{"../vise_core.dll":null}')
+        run(self.full, self.runner, "--restore", identifier, success=False)
+        run(self.full, self.runner, "--restore", "../outside", success=False)
+        self.assertEqual(self.plugin.read_bytes(), self.code[build.PLUGIN])
+        self.assertTrue((self.runner / "vise_core.dll").exists())
 
-    def test_unexpected_settings_directory_stops_installation(self):
+    def test_legacy_manifest_and_existing_preferences(self):
+        self.plugin.write_bytes(b"MZ[ViceSubNative] ready version=0.3.1 banks=10")
+        run(self.packages["Subtitles"], self.runner)
+        self.assertFalse(self.settings.exists())
+        run(self.packages["Program"], self.runner)
+        self.settings.write_bytes(b"personal")
+        identifier = "20261201T010203000000Z"
+        backup = self.backups / identifier
+        backup.mkdir()
+        (backup / build.PLUGIN).write_bytes(b"previous")
+        manifest = {build.PLUGIN: sha256(b"previous").hexdigest(), build.SETTINGS: None}
+        (backup / "manifest.json").write_text(json.dumps(manifest))
+        run(self.full, self.runner, "--restore", identifier)
+        self.assertEqual(self.plugin.read_bytes(), b"previous")
+        self.assertEqual(self.settings.read_bytes(), b"personal")
+
+    def test_downgrade_skipped_and_missing_settings_repaired(self):
+        run(self.full, self.runner)
+        self.settings.unlink()
+        run(self.packages["Program"], self.runner)
+        self.assertEqual(self.settings.read_bytes(), self.code[build.SETTINGS])
+        for name, version in ((release.PROGRAM_INFO, "99.0.0"), (release.CATALOG_INFO, "2099.1.1.1")):
+            receipt = self.plugins / name
+            values = json.loads(receipt.read_text())
+            receipt.write_text(json.dumps({**values, "version": version}))
+        self.assertIn("无需更改", run(self.full, self.runner))
+        status = run(self.full, self.runner, "--status")
+        self.assertIn("99.0.0", status)
+        self.assertIn("2099.1.1.1", status)
+
+    def test_unexpected_configuration_directory(self):
         self.settings.mkdir(parents=True)
-        with self.assertRaises(ValueError):
-            install.install(self.runner, self.source)
+        run(self.full, self.runner, success=False)
         self.assertFalse(self.plugin.exists() or self.index.exists())
 
-    def test_corrupt_receipt_does_not_authorize_reuse(self):
-        install.install(self.runner, self.source)
-        self.receipt.write_bytes(b"invalid")
-        self.assertFalse(resources.can_reuse(self.plugins))
-        self.receipt.write_text(json.dumps(resources.index_info(self.index)), encoding="utf-8")
-        self.assertTrue(resources.can_reuse(self.plugins))
-        with patch("tools.resources.VERSION", "renamed"):
-            self.assertTrue(resources.can_reuse(self.plugins))
-        with patch("tools.resources.PACKS", resources.PACKS[:-1]):
-            self.assertFalse(resources.can_reuse(self.plugins))
-
-    def test_game_and_runner_checks(self):
-        for name in (b'"Vodka.exe"', b'"game_scarlett_master.exe"'):
-            with patch("tools.install.subprocess.check_output", return_value=name), self.assertRaises(RuntimeError):
-                install.check_runner(self.runner)
-        with patch("tools.install.subprocess.check_output", return_value=b'"vodka-launcher.exe"'):
-            install.check_runner(self.runner)
-        with self.assertRaises(ValueError):
-            install.check_runner(self.plugins)
-
-    def test_setup_reuses_verified_index_without_audio_or_network(self):
-        def build(archives, audio, output):
-            self.assertEqual(archives, {"Music": "verified"})
-            self.assertEqual(audio, self.audio)
-            output.write_bytes((self.source / install.CATALOG).read_bytes())
-
-        with patch("tools.setup.catalog.build", side_effect=build) as builder, \
-                patch("tools.resources.acquire", return_value={"Music": "verified"}) as acquire, \
-                patch("tools.resources.urlopen", side_effect=AssertionError("Unexpected network")):
-            setup.update(self.runner, self.source, self.audio, None, None)
-            self.assertTrue(resources.can_reuse(self.plugins))
-            self.settings.write_bytes(b"custom")
-            self.plugin.write_bytes(b"older")
-            modified = self.index.stat().st_mtime_ns
-            backup = setup.update(self.runner, self.source, None, None, None)
-            self.assertEqual(self.settings.read_bytes(), b"custom")
-            self.assertEqual(self.index.stat().st_mtime_ns, modified)
-            self.assertEqual(self.plugin.read_bytes(), b"plugin")
-            self.assertFalse((backup / install.CATALOG).exists())
-            self.assertIsNone(setup.update(self.runner, self.source, None, None, None))
-            builder.assert_called_once()
-            acquire.assert_called_once()
-            with patch("tools.resources.BUILDER", "next"):
-                self.assertFalse(resources.can_reuse(self.plugins))
-            self.index.write_bytes(b"damaged")
-            self.assertFalse(resources.can_reuse(self.plugins))
-            with self.assertRaises(ValueError):
-                setup.update(self.runner, self.source, None, None, None)
-
-    def test_legacy_index_without_receipt_and_repair_missing_settings(self):
-        install.install(self.runner, self.source)
-        self.settings.unlink()
-        with patch("tools.resources.LEGACY_INDEX", resources.index_info(self.index)), \
-                patch("tools.resources.acquire", side_effect=AssertionError("Unexpected download")):
-            setup.update(self.runner, self.source, None, None, None)
-            self.assertEqual(self.settings.read_bytes(), b"defaults")
-            self.assertFalse(self.receipt.exists())
-
-    def test_package_verification(self):
-        checksums = {name: install.digest(self.source / name) for name in (install.PLUGIN, install.SETTINGS)}
-        manifest = {"version": "1.2.3", "files": checksums}
-        (self.source / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
-        self.assertEqual(setup.verify_package(self.source), "1.2.3")
-        (self.source / install.PLUGIN).write_bytes(b"damaged")
-        with self.assertRaises(ValueError):
-            setup.verify_package(self.source)
+    def test_rejects_junction(self):
+        outside = self.runner / "other"
+        outside.mkdir()
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", self.index.parent, outside],
+                       check=True, capture_output=True)
+        run(self.full, self.runner, success=False)
+        self.assertFalse(list(outside.iterdir()))

@@ -3,22 +3,25 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from zipfile import ZipFile
 from tools.catalog import (AVIATION, BLOCK, CENTRAL, HELI, OFFICER, database, encode, is_officer_radio,
                            joaat, police_group, program_stations, slot_for)
 
 
 class CatalogTest(unittest.TestCase):
-    def test_mixed_police_sources_are_read_only(self):
+    def test_archives_are_read_only(self):
         with tempfile.TemporaryDirectory() as directory:
             tracks = Path(directory) / "unified.tracks.sqlite"
-            compressed = Path(directory) / "subtitles.zst"
             db = sqlite3.connect(tracks)
             db.execute("CREATE TABLE example(id INTEGER)")
             db.close()
-            compressed.write_bytes(zstd.compress(tracks.read_bytes()))
-            sources = {"Police": {"tracks": tracks, "subtitles.zh-Hans": compressed}}
-            for name in sources["Police"]:
-                with database(sources, "Police", name) as connection:
+            source = Path(directory) / "data.zip"
+            with ZipFile(source, "w") as archive:
+                archive.writestr("GameSub/.distribution/police/unified.tracks.sqlite.zst",
+                                 zstd.compress(tracks.read_bytes()))
+                archive.write(tracks, "GameSub/music/tracks.sqlite")
+            for kind in ("Police", "Music"):
+                with database({kind: source}, kind, "tracks") as connection:
                     self.assertEqual(connection.execute("SELECT * FROM example").fetchall(), [])
                     with self.assertRaises(sqlite3.OperationalError):
                         connection.execute("DROP TABLE example")

@@ -50,10 +50,6 @@ def local_archives(folder):
 
 @contextmanager
 def member(source, kind, name):
-    if isinstance(source, dict):
-        with source[name].open("rb") as stream:
-            yield stream
-        return
     with zipfile.ZipFile(source) as archive:
         if kind == "Police":
             prefix = "" if name == "police-metadata" else "unified."
@@ -66,13 +62,9 @@ def member(source, kind, name):
 
 @contextmanager
 def database(resources, kind, name):
-    source = resources[kind]
-    local = isinstance(source, dict) and source[name].suffix == ".sqlite"
-    location = source[name].absolute().as_uri() + "?mode=ro&immutable=1" if local else ":memory:"
-    with closing(sqlite3.connect(location, uri=local)) as db:
-        if not local:
-            with member(source, kind, name) as stream:
-                db.deserialize(zstd.decompress(stream.read()) if kind == "Police" else stream.read())
+    with closing(sqlite3.connect(":memory:")) as db:
+        with member(resources[kind], kind, name) as stream:
+            db.deserialize(zstd.decompress(stream.read()) if kind == "Police" else stream.read())
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA query_only=ON")
         yield db
