@@ -891,3 +891,84 @@ func TestDispatchSettings(t *testing.T) {
 	app.Find("text:0 秒")
 	app.Find("label:/调度中心：附近有巡逻车吗/")
 }
+
+func TestOverlayExcludeFromCapture(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless capture exclusion test")
+	}
+	var model *application
+	app := nsgotest.StartApp(t, func(root *core.Scope) {
+		root.SetMainView(func(cx *core.Scope) core.Node {
+			model = newApplication(cx, false)
+			return model.layout()
+		})
+	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, CanExcludeFromCapture: true}), nsgotest.Size(1220, 760))
+	if model.config.GetUntracked().ExcludeFromCapture {
+		t.Fatal("capture exclusion should default to off")
+	}
+	app.Press("role:button 设置")
+	app.Press("role:switch 防插帧/录屏捕获")
+	app.Press("role:button 关闭")
+	raw, _ := app.Storage().GetItem("studio")
+	var saved preferences
+	if err := json.Unmarshal([]byte(raw), &saved); err != nil || !saved.ExcludeFromCapture {
+		t.Fatalf("did not persist ExcludeFromCapture: %v %+v", err, saved)
+	}
+	area := win.Area{Left: 100, Top: 80, Width: 1440, Height: 810}
+	app.Post(func() { model.status.Set(live.Status{PID: 42, Area: area}) })
+	app.Advance(100 * time.Millisecond)
+	if len(app.Surfaces()) != 1 {
+		t.Fatalf("opened HUD panel during silence with ExcludeFromCapture enabled: %d surfaces", len(app.Surfaces()))
+	}
+	playing := live.Status{PID: 42, Area: area}
+	playing.Plays[sub.Radio] = sub.Play{Start: time.Now().Add(-time.Second), Track: &sub.Track{Duration: 30, Cues: []sub.Cue{{End: 30, Chinese: "测试字幕"}}}}
+	app.Post(func() { model.status.Set(playing) })
+	app.Advance(100 * time.Millisecond)
+	panel := app.Surface("id:hud")
+	if !panel.Config().ExcludeFromCapture {
+		t.Fatal("HUD panel did not enable ExcludeFromCapture")
+	}
+	beforeSilence := len(panel.Window())
+	app.Post(func() { model.status.Set(live.Status{PID: 42, Area: area}) })
+	app.Advance(100 * time.Millisecond)
+	hidden := false
+	for _, req := range panel.Window()[beforeSilence:] {
+		if req.Action == nsgotest.WindowHide {
+			hidden = true
+		}
+	}
+	if !hidden {
+		t.Fatalf("HUD panel did not hide during silence with ExcludeFromCapture enabled: %+v", panel.Window()[beforeSilence:])
+	}
+	beforeToggle := len(panel.Window())
+	app.Post(func() {
+		cfg := model.config.GetUntracked()
+		cfg.ExcludeFromCapture = false
+		model.config.Set(cfg)
+	})
+	app.Advance(100 * time.Millisecond)
+	toggledOff, shownAgain := false, false
+	for _, req := range panel.Window()[beforeToggle:] {
+		if req.Action == nsgotest.WindowSetExcludedFromCapture && !req.On {
+			toggledOff = true
+		}
+		if req.Action == nsgotest.WindowShow {
+			shownAgain = true
+		}
+	}
+	if !toggledOff || !shownAgain {
+		t.Fatalf("disabling ExcludeFromCapture did not update affinity and restore visibility: %+v", panel.Window()[beforeToggle:])
+	}
+	app.Post(func() {
+		cfg := model.config.GetUntracked()
+		cfg.ExcludeFromCapture = true
+		model.config.Set(cfg)
+	})
+	app.Advance(50 * time.Millisecond)
+	app.Press("role:button 游戏内编辑")
+	app.Advance(50 * time.Millisecond)
+	editorPanel := app.Surface("id:game-editor")
+	if !editorPanel.Config().ExcludeFromCapture {
+		t.Fatal("game editor panel did not enable ExcludeFromCapture")
+	}
+}
