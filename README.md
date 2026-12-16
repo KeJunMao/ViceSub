@@ -4,18 +4,24 @@
 
 | Windows x64 | 适用场景 | 下载与安装 |
 | --- | --- | --- |
-| **ViceSub Native 原生版** | 推荐用于 GTA VI `1.0.2.1` 离线单机与 VISE `0.5.2`。在游戏内读取播放进度并显示字幕。 | [下载原生版 ZIP](https://github.com/KeJunMao/ViceSub/releases/download/native-v0.3.1/ViceSubNative-0.3.1-windows-x64.zip) · [安装教程](native/docs/install.md) |
+| **ViceSub Native 原生版** | 推荐用于 GTA VI `1.0.2.1` 离线单机与 VISE `0.5.2`。在游戏内读取播放进度并显示字幕。 | [原生版下载](https://github.com/KeJunMao/ViceSub/releases?q=Native) · [安装教程](native/docs/install.md) |
 | **ViceSub Desktop 桌面版** | 不方便安装模组或游戏版本不同。通过 Windows 进程音频匹配字幕，无需修改游戏文件。 | [下载桌面版 EXE](https://github.com/KeJunMao/ViceSub/releases/download/v0.2.17/vicesub-0.2.17-windows-x64-setup.exe) · [使用指南](desktop/README.md) |
 
-两个安装包都不含字幕库。首次使用可导入已有资源，或按安装提示确认下载。请保留原有数据，升级程序通常无需重新下载字幕。
+原生版从 `0.3.2` 起使用独立的预编译字幕。打开原生版发布说明，根据需要**只下载一个 EXE**。桌面版继续在应用内管理自己的字幕资源。
+
+| 首次安装或两项一起更新 | 只更新程序 | 只更新字幕 |
+| --- | --- | --- |
+| **Full**，约 57.5 MiB | **Program**，约 115 KiB | **Subtitles**，约 57.4 MiB |
+
+已装 `0.3.1` 标准字幕的用户可直接用 **Program** 升级。若下载的是旧版 ZIP，请参阅 [0.3.1 安装说明](https://github.com/KeJunMao/ViceSub/blob/native-v0.3.1/native/docs/install.md)。
 
 ## 从桌面版切换
 
-1. 退出游戏和桌面版，保留 `GameSub`。按[教程](native/docs/install.md#安装-vise)准备 VISE。
-2. 解压原生版 ZIP，双击 `Install.cmd`。选择启动器和游戏目录，按回车自动查找桌面版资源，也可直接拖入 `GameSub`。
+1. 退出游戏和桌面版，按[教程](native/docs/install.md#安装-vise)准备 VISE。
+2. 双击原生版 **Full**，选择含 `vise_core.dll` 的启动器目录，点「安装或升级」。无需导入桌面版数据库、指定游戏音频或联网建库。
 3. 安装后进入游戏，按 **Ctrl + Alt + E** 编辑字幕。两版的布局设置独立保存。避免同时运行，以免出现双重字幕。
 
-桌面版继续维护，可在「设置 → 应用更新」中独立升级。GitHub 的 **Latest** 保留给桌面版自动更新。原生版从上表下载，或查看[原生版发布记录](https://github.com/KeJunMao/ViceSub/releases?q=native-v)。
+桌面版继续维护，可在「设置 → 应用更新」中独立升级。GitHub 的 **Latest** 保留给桌面版自动更新。
 
 ![原生版同时显示不同声源的字幕，使用合成测试台词](native/docs/layout.png)
 

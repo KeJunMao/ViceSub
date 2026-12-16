@@ -40,7 +40,7 @@ body:
     id: steps
     attributes:
       label: 如何复现
-      description: 安装问题请注明是否使用已有分包或缓存。字幕问题请注明声源、游戏场景和出现时刻。
+      description: 安装问题请注明原生版安装包类型或桌面版资源来源。字幕问题请注明声源、游戏场景和出现时刻。
     validations:
       required: true
   - type: textarea

@@ -1,6 +1,6 @@
 # 参与 ViceSub Native
 
-报告问题时请注明 Windows、游戏、VISE、模组和字幕库版本。安装问题请区分初装与升级，并说明是否使用缓存。识别问题请注明场景、声源、预期出现时间和实际表现。请勿上传原始日志、游戏录音、存档、字幕库或个人配置。安全问题请参阅[安全反馈](../SECURITY.md)。
+报告问题时请注明 Windows、游戏、VISE、模组和字幕库版本。安装问题请区分初装与升级，并说明下载的包类型。识别问题请注明场景、声源、预期出现时间和实际表现。请勿上传原始日志、游戏录音、存档、字幕库或个人配置。安全问题请参阅[安全反馈](../SECURITY.md)。
 
 ## 本地开发
 
@@ -18,9 +18,9 @@ uv run --frozen python tools/build.py --test
 | --- | --- |
 | `src/` | VISE 生命周期、音频事件、播放时间轴、HUD 和编辑器 |
 | `config/settings.ini` | 首次安装的默认设置。调整时同步核对原生读取逻辑和[设置说明](docs/usage.md)。 |
-| `tools/catalog.py`、`tools/resources.py` | 本机建库、分包版本和完整性、缓存复用 |
-| `tools/setup.py`、`tools/install.py` | 玩家向导、命令行和带备份的文件替换 |
-| `tools/build.py`、`tools/release.py` | 编译、校验、Windows 发行包 |
+| `tools/catalog.py`、`catalog.json` | 维护者离线建库，锁定独立的字幕版本与内容哈希 |
+| `installer/` | Windows Forms 离线安装器、组件校验、备份和回滚 |
+| `tools/build.py`、`tools/release.py`、`tools/notes.py` | 编译、校验、Windows 安装包和独立的下载入口 |
 | `tests/` | 合成样本、模拟宿主、离线回放与安装包验证 |
 
 新增游戏版本需要分别核对镜像版本、函数签名、音频目录格式和 VISE ABI。遇到未验证版本应拒绝启用观察器。改动建库规则或录音匹配时，另按[设计与验证](docs/architecture.md#验证步骤)检查本机真实数据。提交测试仅使用自制合成样本。
@@ -43,15 +43,35 @@ uv run --frozen python tools/build.py --test
 
 ## 更新字幕数据
 
-1. 从上游发布页核对每个分包的文件名、大小和 SHA-256，更新 `tools/resources.py` 中的 `VERSION` 和 `PACKS`。同步核对 `DESKTOP_FILES` 的解压后文件哈希，以及 `POLICE_SEGMENTS` 各条目在 ZIP 中的数据起点、大小和哈希。分段读取要求 ZIP 使用存储模式，数据本身为 zstd。同步更新安装说明和来源声明。
-2. 分包哈希参与索引版本计算。若仅建库逻辑改变、旧索引也必须重建，递增 `BUILDER`。单纯修改插件或重新打包时保持它不变。二进制布局变化还要同步更新 C 解析器、Python 写入器和合成样本。
-3. 使用新旧数据分别验证初装、离线升级、只缺一包、损坏重建、设置保留、回滚和卸载。相同内容改文件名后仍应复用。勿将个人的生成物或本地下载地址纳入版本库。
+仅维护字幕时需要本节。先核对[来源与许可](NOTICE.md)，将已验证的 `Music`、`NPC`、`Police`、`Radio` 四个 LocalizationPlus 原始 ZIP 放在 `local/resources`，每类一个。保持原文件名和压缩格式。按实际路径运行以下命令。
+
+```powershell
+$audio = 'D:\Games\GTA VI\audio.rpf'
+uv run --frozen python tools/catalog.py --resources local/resources --audio "$audio"
+uv run --frozen python tools/build.py --test --audio "$audio"
+Get-FileHash -Algorithm SHA256 dist/ViceSubNative/catalog.vsc
+```
+
+只有索引内容改变时才更新 `catalog.json`。`version` 使用 `年.月.日.修订号`，同日修订递增。`sha256` 写入小写哈希，`release` 指向首次发布此内容的标签。只发布字幕时用 `native-catalog-v年.月.日.修订号`，与程序一起发布时用 `native-vX.Y.Z`。同步更新 `NOTICE.md`。若二进制布局改变，还需同步修改插件解析器、写入器、安装器和测试，并一起发布两个组件。
 
 ## 发布
 
-1. `pyproject.toml` 中的 `project.version` 是插件、日志和发行包的版本来源。使用 `uv version X.Y.Z --default-index https://pypi.org/simple` 同步项目和锁文件，以 `chore(release)` 单独提交版本变更。
-2. 在 `native/` 运行 `uv run --frozen python -m tools.release`，验证编译、测试、独立安装包和校验文件。首次打包会从 Python 官网获取固定版本的嵌入式运行环境，核验 SHA-256 后缓存到 `build/`。更换运行环境时同步更新 `tools/release.py` 与 [NOTICE.md](NOTICE.md)。
-3. 检查 `dist/releases/` 下的 Windows ZIP 和 `.sha256`。常规 CI 使用合成样本验证升级、设置保留、回滚和卸载。可从仓库根目录执行 `git cliff --config native/cliff.toml --include-path 'native/**' native-v0.3.1..HEAD` 预览，请把起点换成上个原生版标签。
-4. 同步两处下载链接，按[独立发布流程](../CONTRIBUTING.md#独立发布)推送匹配版本的 `native-vX.Y.Z` 标签。[原生版工作流](../.github/workflows/native.yml)仅在推送标签时发布，分支推送、PR 和手动运行只产生构建产物。
+| 本次改动 | 推送一个标签 | 云端复用 | 新附件 |
+| --- | --- | --- | --- |
+| 只更新程序 | `native-vX.Y.Z` | `catalog.json` 指向的字幕包 | 程序包和完整包 |
+| 只更新字幕 | `native-catalog-vYYYY.M.D.N` | 当前程序版本已发布的程序包 | 字幕包和完整包 |
+| 两者都更新或首次发布预编译字幕 | `native-vX.Y.Z` | 本次准备的字幕包 | 全部三个包 |
 
-工作流按 [cliff.toml](cliff.toml) 从上一版本标签汇总改动，始终附上安装教程。构建作业只读，发布作业单独取得 `contents: write`，从构建产物再次验证 SHA-256 后创建 Release。无需个人令牌。发布前核对仓库已启用 Actions，并保护版本标签。ZIP 的 SHA-256 用于完整性检查，当前未提供代码签名。
+1. 程序更新时用 `uv version X.Y.Z --default-index https://pypi.org/simple` 同步 `pyproject.toml` 和 `uv.lock`，以 `chore(release)` 单独提交。只更新字幕时保持程序版本不变。
+2. `uv run --frozen python -m tools.release` 使用合成字幕验证全部安装路径，仅导出程序包。需要本地生成三个真实安装包时，追加 `--catalog dist/ViceSubNative/catalog.vsc`。输出在 `dist/releases/程序版本-字幕版本/`。安装器由 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。SHA-256 用于完整性检查，文件未做代码签名。
+3. **仅首次提供或更换字幕时**，确认有权公开分发包含的字幕和歌词，再将验证过的 `ViceSubNative-Subtitles-字幕版本.exe` 上传至本仓库名为 `native-input` 的草稿 Release。只上传这一个文件。草稿保持未发布，不要将 `.vsc`、游戏或数据库提交到 Git。正式标签触发后，工作流会把输入用于构建产物和正式发布。
+4. 按[独立发布流程](../CONTRIBUTING.md#独立发布)推送对应标签。发布说明从三个组件的实际来源生成下载和校验链接。确认每个链接可用，GitHub Latest 仍指向桌面版。不可覆盖已有正式标签。
+
+例如，准备第一次字幕发布时，在 `native/` 运行以下命令。草稿已存在时跳过第一条。
+
+```powershell
+gh release create native-input --draft --latest=false --title 'Native release inputs' --notes 'Staging only'
+gh release upload native-input dist/releases/0.3.2-2026.12.7.1/ViceSubNative-Subtitles-2026.12.7.1.exe
+```
+
+[原生版工作流](../.github/workflows/native.yml)的分支、PR 和手动检查不读取真实字幕。正式标签的输入作业为读取草稿使用 `contents: write`，不检出或执行仓库代码。只读构建作业按白名单读取组件包，核对清单和字幕哈希，重新构建完整包并测试。发布作业复核 `SHA256SUMS.txt`，用 `--latest=false` 创建 Release。请保护版本标签。

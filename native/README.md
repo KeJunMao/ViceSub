@@ -2,7 +2,7 @@
 
 在 GTA VI 离线单机中，为路人、警员、无线电、电台节目和歌曲显示简中、原文或双语字幕。通过 [VISE](https://github.com/letilav0/VISE) 读取游戏正在播放的语音与进度，在游戏画面内绘制字幕。游玩时无需桌面客户端、麦克风、音频指纹或网络。
 
-**[下载 Windows x64 原生版 ZIP](https://github.com/KeJunMao/ViceSub/releases/download/native-v0.3.1/ViceSubNative-0.3.1-windows-x64.zip) · [首次安装](docs/install.md#首次安装) · [升级与回滚](docs/install.md#升级) · [字幕设置](docs/usage.md) · [桌面版](../desktop/README.md)**
+**[下载 Windows x64 原生版](https://github.com/KeJunMao/ViceSub/releases?q=Native) · [首次安装](docs/install.md#首次安装) · [升级与回滚](docs/install.md#升级) · [字幕设置](docs/usage.md) · [桌面版](../desktop/README.md)**
 
 ![不同声源同时出现时的字幕布局，使用合成测试台词](docs/layout.png)
 
@@ -10,12 +10,19 @@
 
 已验证的环境为带中文字体的 Windows 11 x64、GTA VI `1.0.2.1` 和 VISE `0.5.2`。其他游戏版本不会启用音频观察器。
 
-1. 退出游戏，按[教程安装 VISE](docs/install.md#安装-vise)。
-2. 下载本页的原生版 ZIP，完整解压，双击 `Install.cmd`。仓库的 **Latest** 用于桌面版更新。
-3. 将启动器目录拖入窗口。首次安装再指定游戏目录，按回车自动查找桌面版 `GameSub` 和缓存，或拖入已有资源目录。确认后才下载缺失的数据。
-4. 启动游戏，按 **Ctrl + Alt + E** 调整各频道的位置、语言、颜色和大小。
+从 `0.3.2` 起，在[原生版发布页](https://github.com/KeJunMao/ViceSub/releases?q=Native)找到最近一条原生版发布说明，按下表选择一个文件即可。仓库的 **Latest** 用于桌面版更新。
 
-**升级只需解压新版并再次运行 `Install.cmd`。** 安装器保留个人设置。已安装的字幕索引通过校验时，升级全程离线，也无需重新选择游戏目录。需要重建时按分包检查缓存，只下载缺失或损坏的部分。
+| 你的情况 | 文件名中的标记 | 下载大小 |
+| --- | --- | --- |
+| 首次安装、从桌面版切换，或两项一起更新 | **Full** | 约 57.5 MiB |
+| 只更新模组，含已有 `0.3.1` 标准字幕库的用户 | **Program** | 约 115 KiB |
+| 只更新文案、歌词或时间轴 | **Subtitles** | 约 57.4 MiB |
+
+1. 退出游戏，按[教程安装 VISE](docs/install.md#安装-vise)。以后升级无需重复安装 VISE。
+2. 双击选好的 EXE，拖入启动器目录或 `vodka.exe`，核对版本后点击安装或更新。下次会记住目录。
+3. 启动游戏，按 **Ctrl + Alt + E** 调整字幕。升级保留个人设置，程序和字幕独立校验。
+
+安装器全程离线，直接安装预编译字幕，无需桌面版、Python、原始字幕包或游戏音频。若使用 `0.3.1` ZIP，请看[旧版教程](https://github.com/KeJunMao/ViceSub/blob/native-v0.3.1/native/docs/install.md)。
 
 ## 显示效果
 
@@ -32,4 +39,4 @@
 
 在 Windows x64 安装 [uv](https://docs.astral.sh/uv/) 后，在 `native/` 运行 `uv run --frozen python tools/build.py --test` 即可用合成数据编译和测试。参阅[设计与验证](docs/architecture.md)、[提交与发布流程](CONTRIBUTING.md)及[安全反馈](../SECURITY.md)。
 
-本项目独立开发，代码采用 [GPL-3.0-only](LICENSE)。仓库和发布包均不包含游戏、字幕归档或生成的字幕索引。VISE、安装器运行环境与字幕来源见[第三方声明](NOTICE.md)。
+本项目独立开发，代码采用 [GPL-3.0-only](LICENSE)。仓库和程序包不含字幕数据。完整包和字幕包包含预编译索引。VISE、安装器运行环境与字幕来源见[第三方声明](NOTICE.md)。
