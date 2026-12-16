@@ -1775,6 +1775,7 @@ static void verify_game(const wchar_t *path, const wchar_t *log)
 int wmain(int argc, wchar_t **argv)
 {
     assert(profile_read(L"build\\on") == 1);
+    assert(profile_read(L"build\\on\\bin") == 1);
     assert(profile_read(L"build\\off") == 0);
     assert(profile_read(L"build\\invalid") == -1);
     assert(profile_read(L"build\\missing") == -1);
