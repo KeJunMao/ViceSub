@@ -4,7 +4,7 @@
 
 ## 本地开发
 
-在 Windows x64 安装 [go.mod](go.mod) 指定的 Go 版本。从仓库根目录运行以下命令，NSGo 由 Go 工具依赖提供。
+在 Windows x64 安装 [go.mod](go.mod) 指定的 Go 版本。从仓库的 `desktop/` 目录运行以下命令，NSGo 由 Go 工具依赖提供。
 
 ```powershell
 $env:CGO_ENABLED = "0"
@@ -31,7 +31,7 @@ go tool nsgo dev
 
 更新说明直接使用标题中的中文描述。请把用户能感知的变化写在标题里，技术细节放在正文中。
 
-提交前从根目录运行以下检查。
+提交前从 `desktop/` 运行以下检查。
 
 ```powershell
 gofmt -w app internal
@@ -42,10 +42,10 @@ go tool nsgo check -target windows_x64
 go tool nsgo test .
 ```
 
-常规测试用本地 HTTP 服务模拟版本查询和下载，无需游戏或数据库。要复测[资源格式与识别](docs/resource-format.md)，把四个 `2026.12.7` 原包放入 `resources/`，在根目录运行以下命令。
+常规测试用本地 HTTP 服务模拟版本查询和下载，无需游戏或数据库。可选的[真实资源验证](docs/resource-format.md)使用仓库根目录 `resources/` 中已有的四个 `2026.12.7` 原包，在 `desktop/` 运行以下命令。
 
 ```powershell
-$env:VICESUB_TEST_DB = Join-Path $PWD ".nsgo\test-db"
+$env:VICESUB_TEST_DB = Join-Path $PWD "..\.nsgo\test-db"
 go test -count=1 -timeout 10m ./internal/setup
 go test -count=1 ./internal/sub ./app
 ```
@@ -54,15 +54,15 @@ go test -count=1 ./internal/sub ./app
 
 ## 发布
 
-[Windows 工作流](.github/workflows/windows.yml) 会在推送和 PR 时测试并打包。更新 [app/nsgo.yaml](app/nsgo.yaml) 中的版本号，推送同版本的 `vX.Y.Z` 标签即可发布 GitHub Release。
+[桌面版工作流](../.github/workflows/desktop.yml) 会在桌面版发生改动时测试并打包。更新 [app/nsgo.yaml](app/nsgo.yaml) 中的版本号及两处下载链接，按[独立发布流程](../CONTRIBUTING.md#独立发布)推送 `vX.Y.Z` 标签。
 
-标签构建使用 git-cliff 和 [cliff.toml](cliff.toml) 汇总上一个 `vX.Y.Z` 标签至当前标签的提交，跳过合并提交和表中的维护类型，未分类的旧标题归入「📌 其他更新」。没有可展示条目时使用产品名和版本号。GitHub Release 和应用内更新共用生成的 `notes.md`。本地安装 git-cliff 2.14.2 后，可在仓库根目录运行 `git cliff --unreleased` 预览未发布的提交，或在版本标签上运行 `git cliff --current` 查看该版说明。
+标签构建使用 git-cliff 和 [cliff.toml](cliff.toml) 汇总上一个 `vX.Y.Z` 标签以来的桌面版改动。GitHub Release 和应用内更新共用中文说明，发布页另附使用指南。从仓库根目录运行 `git cliff --config desktop/cliff.toml --include-path 'desktop/**' v0.2.17..HEAD` 可预览，请把起点换成上个桌面版标签。
 
 Windows 正式版通过 WinSparkle 更新。`updates.automatic` 保持关闭，由 ViceSub 安排静默检查。`release.github` 和 `internal/update` 中的仓库地址应保持一致。工作流发布安装包、`.sha256` 和 `appcast-windows_x64.xml`。发布前会检查版本、安装包地址、大小、校验和与 Ed25519 签名。普通构建及 PR 不需要私钥。
 
 发布私钥保存在 Actions Secret `NSGO_UPDATES_KEY`，公钥由 `updates.key` 固定。独立发行时用 `go tool nsgo keygen` 创建自己的密钥对，备份私钥并仅将公钥提交到仓库。更换公钥会影响已安装版本的验签，请勿在每次发布时重新生成。更新签名与 Windows Authenticode 代码签名相互独立。
 
-本地验证时，在受信任的终端中通过环境变量提供 `NSGO_UPDATES_KEY`，从仓库根目录执行以下命令。使用独立的输出目录，避免读到旧安装包。
+本地验证时，在受信任的终端中通过环境变量提供 `NSGO_UPDATES_KEY`，从 `desktop/` 执行以下命令。使用独立的输出目录，避免读到旧安装包。
 
 ```powershell
 Push-Location app
