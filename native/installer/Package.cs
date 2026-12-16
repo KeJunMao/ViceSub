@@ -47,12 +47,20 @@ namespace ViceSubNative
         public Package()
         {
             archive = new ZipArchive(File.OpenRead(Assembly.GetExecutingAssembly().Location), ZipArchiveMode.Read);
-            if (archive.GetEntry(ProgramInfo) != null)
-                Program = Component.Parse(Read(ProgramInfo), true);
-            if (archive.GetEntry(CatalogInfo) != null)
-                Subtitles = Component.Parse(Read(CatalogInfo), false);
-            if (Program == null && Subtitles == null)
-                throw new InvalidDataException("安装包缺少版本记录。");
+            try
+            {
+                if (archive.GetEntry(ProgramInfo) != null)
+                    Program = Component.Parse(Read(ProgramInfo), true);
+                if (archive.GetEntry(CatalogInfo) != null)
+                    Subtitles = Component.Parse(Read(CatalogInfo), false);
+                if (Program == null && Subtitles == null)
+                    throw new InvalidDataException("安装包缺少版本记录。");
+            }
+            catch
+            {
+                archive.Dispose();
+                throw;
+            }
         }
 
         public void Dispose() { archive.Dispose(); }
@@ -130,12 +138,24 @@ namespace ViceSubNative
         void Extract(string stage, string name, string expected)
         {
             var file = archive.GetEntry(name);
-            if (file == null || file.Length > (name == Catalog ? 512L : 16L) * 1024 * 1024)
+            var limit = (name == Catalog ? 512L : 16L) * 1024 * 1024;
+            if (file == null || file.Length > limit)
                 throw new InvalidDataException("安装包缺少文件或文件大小异常，无法安装 " + name);
             var path = Path.Combine(stage, name);
             using (var input = file.Open())
             using (var output = File.Create(path))
-                input.CopyTo(output);
+            {
+                var buffer = new byte[81920];
+                long total = 0;
+                int count;
+                while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    total += count;
+                    if (total > limit)
+                        throw new InvalidDataException("安装包文件大小超出限制，无法安装 " + name);
+                    output.Write(buffer, 0, count);
+                }
+            }
             if (expected != null && Hash(path) != expected)
                 throw new InvalidDataException("安装包校验失败，请重新获取 " + name);
         }
