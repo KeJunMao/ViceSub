@@ -49,13 +49,30 @@ def local_archives(folder):
 
 
 @contextmanager
-def database(resources, kind, name):
-    with zipfile.ZipFile(resources[kind]) as archive, closing(sqlite3.connect(":memory:")) as db:
+def member(source, kind, name):
+    if isinstance(source, dict):
+        with source[name].open("rb") as stream:
+            yield stream
+        return
+    with zipfile.ZipFile(source) as archive:
         if kind == "Police":
-            path = f"GameSub/.distribution/police/unified.{name}.sqlite.zst"
-            db.deserialize(zstd.decompress(archive.read(path)))
+            prefix = "" if name == "police-metadata" else "unified."
+            path = f"GameSub/.distribution/police/{prefix}{name}.sqlite.zst"
         else:
-            db.deserialize(archive.read(f"GameSub/{kind.lower()}/{name}.sqlite"))
+            path = f"GameSub/{kind.lower()}/{name}.sqlite"
+        with archive.open(path) as stream:
+            yield stream
+
+
+@contextmanager
+def database(resources, kind, name):
+    source = resources[kind]
+    local = isinstance(source, dict) and source[name].suffix == ".sqlite"
+    location = source[name].absolute().as_uri() + "?mode=ro&immutable=1" if local else ":memory:"
+    with closing(sqlite3.connect(location, uri=local)) as db:
+        if not local:
+            with member(source, kind, name) as stream:
+                db.deserialize(zstd.decompress(stream.read()) if kind == "Police" else stream.read())
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA query_only=ON")
         yield db
@@ -257,8 +274,7 @@ def is_officer_radio(info):
 def officer_calls(resources, candidates):
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "police-metadata.sqlite"
-        with zipfile.ZipFile(resources["Police"]) as source, source.open(
-                "GameSub/.distribution/police/police-metadata.sqlite.zst") as compressed:
+        with member(resources["Police"], "Police", "police-metadata") as compressed:
             with zstd.open(compressed) as stream, path.open("wb") as output:
                 shutil.copyfileobj(stream, output, 1024 * 1024)
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:

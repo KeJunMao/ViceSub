@@ -46,14 +46,14 @@ def update(runner, source, audio, folder, approve, *, interactive=False, rebuild
     if not audio.is_file():
         raise FileNotFoundError(f"找不到 {audio}")
     if folder is None and interactive:
-        value = input("已有四个字幕 ZIP 可拖入所在文件夹，直接回车使用缓存或下载 > ").strip().strip('"')
+        value = input("可拖入 GameSub 或字幕 ZIP 所在文件夹，直接回车自动查找桌面版和缓存 > ").strip().strip('"')
         folder = Path(value) if value else None
-    archives = resources.acquire(folder, approve)
+    sources = resources.acquire(folder, approve)
     with tempfile.TemporaryDirectory() as workspace:
         index = Path(workspace) / "catalog.vsc"
         receipt = index.with_suffix(".json")
         print("正在建库，请勿关闭窗口。", flush=True)
-        catalog.build(archives, audio, index)
+        catalog.build(sources, audio, index)
         receipt.write_text(json.dumps(resources.index_info(index), indent=2), encoding="utf-8")
         install.check_game_closed()
         return install.install(runner, source, catalog=index, receipt=receipt)
@@ -63,7 +63,7 @@ def main():
     parser = argparse.ArgumentParser(description="ViceSub Native 安装及维护")
     parser.add_argument("runner", nargs="?", type=Path, help="已安装 VISE 的启动器目录")
     parser.add_argument("--audio", type=Path, help="游戏目录或 audio.rpf 文件")
-    parser.add_argument("--resources", type=Path, help="已有的 LocalizationPlus ZIP 所在目录")
+    parser.add_argument("--resources", type=Path, help="桌面版 GameSub、其上级目录或 LocalizationPlus ZIP 所在目录")
     network = parser.add_mutually_exclusive_group()
     network.add_argument("--download", action="store_true", help="允许从上游下载缺失或损坏的分包")
     network.add_argument("--offline", action="store_true", help="仅使用已有索引、分包和缓存")

@@ -1,9 +1,28 @@
+from compression import zstd
+from pathlib import Path
+import sqlite3
+import tempfile
 import unittest
-from tools.catalog import (AVIATION, BLOCK, CENTRAL, HELI, OFFICER, encode, is_officer_radio,
+from tools.catalog import (AVIATION, BLOCK, CENTRAL, HELI, OFFICER, database, encode, is_officer_radio,
                            joaat, police_group, program_stations, slot_for)
 
 
 class CatalogTest(unittest.TestCase):
+    def test_mixed_police_sources_are_read_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tracks = Path(directory) / "unified.tracks.sqlite"
+            compressed = Path(directory) / "subtitles.zst"
+            db = sqlite3.connect(tracks)
+            db.execute("CREATE TABLE example(id INTEGER)")
+            db.close()
+            compressed.write_bytes(zstd.compress(tracks.read_bytes()))
+            sources = {"Police": {"tracks": tracks, "subtitles.zh-Hans": compressed}}
+            for name in sources["Police"]:
+                with database(sources, "Police", name) as connection:
+                    self.assertEqual(connection.execute("SELECT * FROM example").fetchall(), [])
+                    with self.assertRaises(sqlite3.OperationalError):
+                        connection.execute("DROP TABLE example")
+
     def test_station_names(self):
         self.assertEqual(joaat("RADIO_THE_WIPE"), 0xcbca9aa8)
         self.assertEqual(joaat("radio_wwfm"), 0xacbc6409)
