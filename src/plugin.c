@@ -1,0 +1,383 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include "signals.h"
+#include "hud.h"
+#include "profile.h"
+
+static vise_host_api_v1 host;
+static Catalog catalog;
+static Playback player;
+static Signals signals;
+static Layout layout;
+static Editor editor;
+static void (VISE_CALL *capture_input)(int);
+static void (VISE_CALL *menu_open)(int);
+typedef struct {
+    unsigned code, modifiers;
+} KeyPress;
+static SRWLOCK key_guard = SRWLOCK_INIT;
+static KeyPress keys[32];
+static unsigned queued;
+static bool visible, diagnostics, require_incident;
+static uint64_t next_track, next_stats, next_speech;
+static uint32_t previous_timer;
+static unsigned requests, matched, dropped, radius;
+static wchar_t root[900], settings[1024];
+
+static void log_message(const char *format, ...)
+{
+    char text[512];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof text, format, args);
+    va_end(args);
+    host.log(host.ctx, VISE_LOG_INFO, (vise_str_view_t){text, strlen(text)});
+}
+
+static unsigned option(const wchar_t *key, unsigned fallback, unsigned minimum, unsigned maximum)
+{
+    unsigned value = GetPrivateProfileIntW(L"Subtitles", key, fallback, settings);
+    return value >= minimum && value <= maximum ? value : fallback;
+}
+
+static bool paths(wchar_t *data)
+{
+    DWORD size = GetModuleFileNameW(GetModuleHandleW(L"vise_core.dll"), root, 900);
+    if (!size || size >= 900)
+        return false;
+    wchar_t *separator = wcsrchr(root, L'\\');
+    if (!separator)
+        return false;
+    *separator = 0;
+    swprintf(settings, 1024, L"%ls\\plugins\\ViceSubNative\\settings.ini", root);
+    swprintf(data, 1024, L"%ls\\plugins\\ViceSubNative\\catalog.vsc", root);
+    return true;
+}
+
+static uint32_t native(uint64_t hash, uint32_t arg, unsigned count)
+{
+    vise_native_ctx_v1 call = {.size = sizeof call, .arg_count = count, .args = {arg}};
+    if (!host.invoke_native || host.invoke_native(host.ctx, hash, &call) != VISE_OK || !call.return_count)
+        return 0;
+    return (uint32_t)call.returns[0];
+}
+
+static float track_seconds(uint64_t hash, uint32_t station)
+{
+    vise_native_ctx_v1 call = {.size = sizeof call, .arg_count = 1, .args = {station}};
+    if (host.invoke_native(host.ctx, hash, &call) != VISE_OK || !call.return_count)
+        return -1;
+    float seconds;
+    memcpy(&seconds, call.returns, sizeof seconds);
+    return seconds >= 0 && seconds < 86400 ? seconds : -1;
+}
+
+static void sync_radio(void)
+{
+    static uint32_t last_station, last_track, last_address = UINT32_MAX, pending = UINT32_MAX;
+    static uint32_t source = UINT32_MAX;
+    static VehicleRadio previous;
+    static bool initialized, last_started, last_retuning, last_playing, left_vehicle;
+    VehicleRadio vehicle;
+    bool valid = world_radio(&host, &vehicle);
+    bool driving = vehicle.low || vehicle.high;
+    bool switched = vehicle.low != previous.low || vehicle.high != previous.high;
+    uint32_t station = native(0x0329d4db2fc4c2d5ULL, 0, 0);
+    bool tuned = station && station != 0x077e9145;
+    bool started = tuned && native(0x53342055dcf38688ULL, 0, 1) == 1;
+    bool retuning = tuned && native(0xb5deb19a5eae58c6ULL, 0, 0);
+    uint32_t track = tuned ? native(0x82c12348be8ef532ULL, station, 1) : 0;
+    bool changed = station != last_station || track != last_track;
+    if (driving || changed || !started)
+        left_vehicle = false;
+    else if (switched)
+        left_vehicle = true;
+    bool playing = valid && started && !retuning && track && !left_vehicle &&
+                   (!driving || (vehicle.on && vehicle.station == station));
+    float seconds = playing ? track_seconds(0x9f04fc8ddb7dc4caULL, station) : -1;
+    playing = playing && seconds >= 0;
+    if (switched || changed || !playing || !last_playing) {
+        pending = source = UINT32_MAX;
+        if (switched || !playing || player.now - signals.radio_time > 120)
+            signals.radio_source = UINT32_MAX;
+    }
+    uint32_t address = playing ? catalog_track(&catalog, track) : UINT32_MAX;
+    uint32_t duration = 0;
+    const Program *program = NULL;
+    if (playing && address == UINT32_MAX) {
+        float length = track_seconds(0xbd161dcea2827a85ULL, station);
+        if (length > 0 && seconds <= length) {
+            duration = (uint32_t)(length * 1000 + 0.5f);
+            if (player.now - signals.radio_time <= 800 && signals.radio_source != UINT32_MAX) {
+                const Program *candidate = catalog_program(&catalog, station, duration, signals.radio_source);
+                if (candidate && candidate->address == signals.radio_source)
+                    source = signals.radio_source;
+            }
+            program = catalog_program(&catalog, station, duration, source);
+            if (program && pending == program->address)
+                address = program->address;
+        }
+    }
+    pending = program ? program->address : UINT32_MAX;
+    playback_track(&player, &catalog, address, seconds >= 0 ? (uint32_t)(seconds * 1000) : 0);
+    if (!initialized || switched || changed || last_address != address || playing != last_playing ||
+        vehicle.on != previous.on || vehicle.station != previous.station ||
+        last_started != started || last_retuning != retuning)
+        log_message("[ViceSubNative] media t=%llu station=%08x track=%08x vehicle=%d on=%d entityStation=%08x "
+                    "started=%d retuning=%d seconds=%.3f durationMs=%u stream=%08x result=%s",
+                    player.now, station, track, driving, vehicle.on, vehicle.station, started, retuning,
+                    seconds, duration, program ? program->stream : 0,
+                    retuning ? "retuning" : !playing ? "off" :
+                    !player.track.count ? (program ? "checking" : "unmapped") :
+                    player.track.kind == MUSIC ? "song" : source == address ? "resource+clock" :
+                    program && program->mode == PODCAST ? "podcast-duration" : "station+duration");
+    initialized = true;
+    previous = vehicle;
+    last_started = started;
+    last_retuning = retuning;
+    last_playing = playing;
+    last_station = station;
+    last_track = track;
+    last_address = address;
+}
+
+static void VISE_CALL key(void *user, uint32_t code, int32_t down, uint32_t modifiers)
+{
+    (void)user;
+    if (!down || ((modifiers & VISE_KEY_MOD_REPEAT) && (code < VK_LEFT || code > VK_DOWN)))
+        return;
+    if (!(code >= VK_LEFT && code <= VK_DOWN) && !(code >= '1' && code <= '4') &&
+        code != VK_RETURN && code != VK_ESCAPE &&
+        code != VK_OEM_PLUS && code != VK_OEM_MINUS && code != 'E' && code != 'Z' && code != 'Y')
+        return;
+    AcquireSRWLockExclusive(&key_guard);
+    if (queued < 32)
+        keys[queued++] = (KeyPress){code, modifiers & ~VISE_KEY_MOD_REPEAT};
+    ReleaseSRWLockExclusive(&key_guard);
+}
+
+static void finish_edit(int command)
+{
+    if (command == KEEP_EDITING)
+        return;
+    if (command == COMMIT_EDIT) {
+        if (!layout_save(&editor.draft, settings)) {
+            editor.view.failed = true;
+            log_message("[ViceSubNative] Cannot save settings.ini");
+            return;
+        }
+        layout = editor.draft;
+        visible = true;
+    }
+    editor.view.open = false;
+    if (capture_input)
+        capture_input(0);
+    if (menu_open)
+        menu_open(0);
+    log_message("[ViceSubNative] editor %s", command == COMMIT_EDIT ? "saved" : "cancelled");
+}
+
+static HWND game_window(void)
+{
+    HWND window = GetForegroundWindow();
+    DWORD process = 0;
+    GetWindowThreadProcessId(window, &process);
+    return process == GetCurrentProcessId() ? window : NULL;
+}
+
+static void input(const Frame *live)
+{
+    KeyPress batch[32];
+    AcquireSRWLockExclusive(&key_guard);
+    unsigned length = queued;
+    memcpy(batch, keys, length * sizeof *keys);
+    queued = 0;
+    ReleaseSRWLockExclusive(&key_guard);
+    if (editor.view.open && !game_window()) {
+        finish_edit(DISCARD_EDIT);
+        return;
+    }
+    for (unsigned index = 0; index < length; ++index) {
+        unsigned code = batch[index].code, modifiers = batch[index].modifiers;
+        bool toggle = code == 'E' && modifiers == (VISE_KEY_MOD_CTRL | VISE_KEY_MOD_ALT);
+        if (editor.view.open) {
+            int action = toggle ? COMMIT_EDIT : editor_key(&editor, code, modifiers == VISE_KEY_MOD_CTRL);
+            finish_edit(action);
+        } else if (toggle && game_window()) {
+            int32_t busy = 0;
+            if (host.is_menu_open && host.is_menu_open(host.ctx, &busy) == VISE_OK && busy)
+                continue;
+            editor_begin(&editor, &layout, live);
+            editor.pressed = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            if (capture_input)
+                capture_input(1);
+            if (menu_open)
+                menu_open(1);
+            log_message("[ViceSubNative] editor opened");
+        }
+    }
+    if (!editor.view.open)
+        return;
+    HWND window = game_window();
+    POINT point;
+    RECT client;
+    if (!window || !GetClientRect(window, &client) || !client.right || !client.bottom) {
+        finish_edit(DISCARD_EDIT);
+        return;
+    }
+    CURSORINFO cursor = {.cbSize = sizeof cursor};
+    editor.view.cursor = !GetCursorInfo(&cursor) || !(cursor.flags & CURSOR_SHOWING);
+    if (GetCursorPos(&point) && ScreenToClient(window, &point)) {
+        Geometry geometry = hud_geometry();
+        finish_edit(editor_pointer(&editor, &geometry, point.x * geometry.width / client.right,
+            point.y * geometry.height / client.bottom, (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0));
+    }
+}
+
+static void VISE_CALL tick(void *user, double seconds)
+{
+    (void)user;
+    static double ui_time;
+    if (seconds > 0 && seconds < 30)
+        ui_time += seconds * 1000;
+    uint32_t timer = native(0x582c0998b0981713ULL, 0, 0);
+    uint32_t delta = timer - previous_timer;
+    if (timer && previous_timer && delta < 30000)
+        player.now += delta;
+    else if (seconds > 0 && seconds < 30)
+        player.now += (uint32_t)(seconds * 1000 + 0.5);
+    previous_timer = timer;
+    Request batch[REQUEST_LIMIT];
+    unsigned lost;
+    unsigned length = audio_drain(batch, &lost);
+    dropped += lost;
+    for (unsigned pos = 0; pos < length; ++pos) {
+        Request event = batch[pos];
+        if (event.stage == DATA || event.stage == PROGRAM_DATA) {
+            ++requests;
+            matched += event.address != UINT32_MAX;
+        }
+        signals_receive(&signals, &catalog, event, player.now, log_message);
+        if (diagnostics)
+            log_message("[ViceSubNative] data t=%llu stage=%u asset=audio_%llx_%08x index=%u address=%08x",
+                        player.now, event.stage, event.offset, event.stream, event.index, event.address);
+    }
+    if (player.now >= next_speech && (player.enabled & ((1u << NPC) | (1u << OFFICER)))) {
+        next_speech = player.now + 80;
+        world_sample(&host, &player, &catalog, radius, log_message);
+    }
+    bool incident = !signals.count || !require_incident || world_incident(&host);
+    signals_dispatch(&signals, &player, &catalog, incident, audio_cursor, log_message);
+    if (player.now >= next_track && (player.enabled & ((1u << MUSIC) | (1u << RADIO)))) {
+        next_track = player.now + 90;
+        sync_radio();
+    }
+    if (player.now >= next_stats) {
+        next_stats = player.now + 15000;
+        AudioStats stats = audio_stats();
+        log_message("[ViceSubNative] totals data=%u indexed=%u dropped=%u bindCalls=%u succeeded=%u "
+                    "located=%u bindIndexed=%u bound=%u searches=%u linked=%u unavailable=%u ambiguous=%u "
+                    "estimated=%u playing=%u expired=%u",
+                    requests, matched, dropped, stats.calls, stats.succeeded, stats.located, stats.indexed,
+                    stats.bound, stats.searches, stats.linked, stats.unavailable, stats.ambiguous,
+                    signals.estimates, signals.plays, signals.expired);
+    }
+    Frame live = playback_frame(&player, BILINGUAL);
+    input(&live);
+    static int previous_speakers = -2;
+    int speakers = profile_speakers();
+    if (previous_speakers != speakers) {
+        log_message("[ViceSubNative] profile subtitlesSpeaker=%s",
+                    speakers < 0 ? "unknown" : speakers ? "true" : "false");
+        previous_speakers = speakers;
+    }
+    Scene scene = {.layout = layout, .show_speakers = speakers == 1, .time_ms = (uint64_t)(ui_time + 0.5)};
+    if (editor.view.open) {
+        scene.layout = editor.draft;
+        scene.edit = editor.view;
+        scene.frame = editor.frozen;
+    } else if (visible) {
+        scene.animate_dispatch = incident || player.call_count;
+        for (unsigned slot = 0; slot < DISPATCH_ROWS; ++slot)
+            scene.animate_dispatch |= live.dispatch_ids[slot] != 0;
+        scene.frame = live;
+        if (!player.dual)
+            scene.frame.lines[SECONDARY].alpha = 0;
+    }
+    hud_publish(&scene);
+}
+
+VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
+{
+    if (!vise_host_compatible(api) || !info || !api->log || !api->invoke_native || !api->register_tick ||
+        !api->register_hud || !api->register_key)
+        return VISE_ERR_ABI_MISMATCH;
+    *info = (vise_plugin_info_v1){sizeof *info, VISE_ABI_MAJOR, VISE_ABI_MINOR,
+        {"ViceSub Native", 14}, {VSN_VERSION, sizeof VSN_VERSION - 1}, {"ViceSub Native contributors", 27}};
+    host = *api;
+    wchar_t data[1024];
+    if (!paths(data) || !catalog_open(&catalog, data)) {
+        log_message("[ViceSubNative] Cannot open plugins/ViceSubNative/catalog.vsc");
+        return VISE_ERR_NOT_FOUND;
+    }
+    visible = option(L"Enabled", 1, 0, 1);
+    layout_read(&layout, settings);
+    HMODULE core = GetModuleHandleW(L"vise_core.dll");
+    capture_input = (void (VISE_CALL *)(int))(void *)GetProcAddress(core, "vise_core_set_input_capture");
+    menu_open = (void (VISE_CALL *)(int))(void *)GetProcAddress(core, "vise_core_set_menu_open");
+    diagnostics = option(L"Diagnostics", 0, 0, 1);
+    radius = option(L"DialogueMeters", 12, 1, 30);
+    require_incident = option(L"RequireIncident", 1, 0, 1);
+    signals.radio_source = UINT32_MAX;
+    signals.find_channels = audio_find;
+    player.delay = option(L"DelayMs", 0, 0, 3000);
+    player.dual = option(L"DualVoices", 1, 0, 1);
+    const wchar_t *sources[] = {L"Ambient", L"Officers", L"Central", L"Air", L"Air", L"Officers"};
+    player.enabled = (1u << MUSIC) | (1u << RADIO);
+    for (unsigned pos = 0; pos < RADIO; ++pos)
+        player.enabled |= option(sources[pos], 1, 0, 1) << pos;
+    Style style = {.backdrop = option(L"Backdrop", 0, 0, 95) / 100.0f};
+    if (!hud_init(style)) {
+        log_message("[ViceSubNative] VISE canvas bridge unavailable");
+        catalog_close(&catalog);
+        return VISE_ERR_NOT_SUPPORTED;
+    }
+    vise_handle_t timer = {0}, hud = {0}, keyboard = {0};
+    vise_status_t status = api->register_hud(api->ctx, hud_draw, NULL, &hud);
+    if (status == VISE_OK)
+        status = api->register_tick(api->ctx, tick, NULL, &timer);
+    if (status == VISE_OK)
+        status = api->register_key(api->ctx, key, NULL, &keyboard);
+    if (status == VISE_OK)
+        status = audio_start(api, &catalog);
+    if (status != VISE_OK) {
+        if (vise_handle_valid(keyboard))
+            api->unregister_key(api->ctx, keyboard);
+        if (vise_handle_valid(timer))
+            api->unregister_tick(api->ctx, timer);
+        if (vise_handle_valid(hud))
+            api->unregister_hud(api->ctx, hud);
+        log_message("[ViceSubNative] Registration failed (%d), check game build and conflicting plugins", status);
+        catalog_close(&catalog);
+        return status;
+    }
+    profile_watch(root);
+    log_message("[ViceSubNative] ready version=" VSN_VERSION " banks=%u tracks=%u programs=%u voices=%u radius=%u incident=%u",
+                catalog.bank_count, catalog.track_count, catalog.program_count, catalog.voice_count, radius,
+                (unsigned)require_incident);
+    return VISE_OK;
+}
+
+VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *api)
+{
+    (void)api;
+    if (editor.view.open)
+        finish_edit(DISCARD_EDIT);
+    profile_stop();
+    audio_stop();
+    hud_close();
+    catalog_close(&catalog);
+}
