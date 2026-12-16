@@ -1,6 +1,6 @@
 [project]
 name = "vicesub-native"
-version = "0.3.2"
+version = "0.3.3"
 description = "Build and package the ViceSub Native VISE plugin and its offline subtitle catalog"
 requires-python = ">=3.14"
 license = "GPL-3.0-only"
