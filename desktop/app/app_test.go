@@ -972,3 +972,30 @@ func TestOverlayExcludeFromCapture(t *testing.T) {
 		t.Fatal("game editor panel did not enable ExcludeFromCapture")
 	}
 }
+
+func TestVisualCardsAndOverlayDelay(t *testing.T) {
+	start := time.Unix(500, 0)
+	styles := sub.Defaults()
+	track := &sub.Track{Duration: 20, Cues: []sub.Cue{{Start: 0, End: 10, Chinese: "保持静止"}}}
+	first := (sub.Plays{sub.Radio: {Track: track, Start: start}}).View(start.Add(2*time.Second), styles)
+	jittered := (sub.Plays{sub.Radio: {Track: track, Start: start.Add(5 * time.Millisecond)}}).View(start.Add(2*time.Second), styles)
+	if first == jittered {
+		t.Fatal("expected internal play timestamp to differ")
+	}
+	if !sameVisualCards(first, jittered) {
+		t.Fatal("visual card equality treated play start jitter as a repaint")
+	}
+	plays := sub.Plays{sub.Radio: {Track: track, Start: start}}
+	delay, ok := nextOverlayDelay(start.Add(2*time.Second), plays, sub.DispatchQueue{}, styles, dispatchFrame{})
+	if !ok || delay < 7*time.Second {
+		t.Fatalf("static caption scheduled aggressive wakeup: (%v, %v)", delay, ok)
+	}
+	fadeDelay, ok := nextOverlayDelay(start.Add(9950*time.Millisecond), plays, sub.DispatchQueue{}, styles, dispatchFrame{})
+	if !ok || fadeDelay != time.Second/40 {
+		t.Fatalf("fade-out did not schedule 40 Hz: (%v, %v)", fadeDelay, ok)
+	}
+	animDelay, ok := nextOverlayDelay(start.Add(2*time.Second), plays, sub.DispatchQueue{}, styles, dispatchFrame{remaining: 0.5})
+	if !ok || animDelay != time.Second/60 {
+		t.Fatalf("dispatch motion did not schedule 60 Hz: (%v, %v)", animDelay, ok)
+	}
+}

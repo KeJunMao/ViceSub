@@ -340,8 +340,41 @@ func hasVisibleCaption(cards sub.Cards, styles sub.Styles) bool {
 	return false
 }
 
+func sameVisualCards(left, right sub.Cards) bool {
+	for kind := range sub.Count {
+		a, b := left[kind], right[kind]
+		if a.Lines != b.Lines || a.Role != b.Role || a.Opacity != b.Opacity || a.Shift != b.Shift {
+			return false
+		}
+		for index := range a.Dispatch {
+			x, y := a.Dispatch[index], b.Dispatch[index]
+			if x.Text != y.Text || x.Role != y.Role || x.Opacity != y.Opacity {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func nextOverlayDelay(now time.Time, plays sub.Plays, dispatch sub.DispatchQueue, styles sub.Styles, animation dispatchFrame) (time.Duration, bool) {
+	if animation.remaining > 0 || animation.outgoing > 0 {
+		return time.Second / 60, true
+	}
+	wait, ok := plays.NextChange(now, styles)
+	if dispatchWait, dispatchOK := dispatch.NextChange(now, styles[sub.Police]); dispatchOK && (!ok || dispatchWait < wait) {
+		wait, ok = dispatchWait, true
+	}
+	if !ok {
+		return 0, false
+	}
+	if wait <= 0 {
+		return time.Second / 40, true
+	}
+	return max(time.Millisecond, wait+time.Millisecond), true
+}
+
 func (app *application) overlay() {
-	cards := core.NewSignal(app.cx, sub.Cards{})
+	cards := core.NewSignalFunc(app.cx, sub.Cards{}, sameVisualCards)
 	transition := core.NewSignal(app.cx, dispatchFrame{})
 	var motion dispatchMotion
 	origin := time.Now()
@@ -505,12 +538,16 @@ func (app *application) overlay() {
 		} else if panel != nil && panel.Visible() {
 			panel.Hide()
 		}
-		if (status.Plays != (sub.Plays{}) || status.Dispatch.Active()) && !app.paused.GetUntracked() {
-			interval := time.Second / 40
-			if animation.remaining > 0 || animation.outgoing > 0 {
-				interval = time.Second / 60
+		if !app.paused.GetUntracked() {
+			delay, scheduled := nextOverlayDelay(now, status.Plays, status.Dispatch, config.Styles, animation)
+			if active != nil && active.editor != nil && active.editor.focus.GetUntracked() {
+				if previewDelay, ok := nextOverlayDelay(now, status.Plays, status.Dispatch, active.editor.config.GetUntracked().Styles, animation); ok && (!scheduled || previewDelay < delay) {
+					delay, scheduled = previewDelay, true
+				}
 			}
-			stop = app.cx.AfterFunc(interval, update)
+			if scheduled {
+				stop = app.cx.AfterFunc(delay, update)
+			}
 		}
 	}
 	app.cx.Effect(func() {

@@ -136,8 +136,12 @@ func Run(ctx context.Context, dirs map[string]string, options Options, changes <
 			pcm = append(pcm, packet.PCM...)
 			side = append(side, packet.Side...)
 			if len(pcm) > sub.Buffer {
-				pcm = pcm[len(pcm)-sub.Buffer:]
-				side = side[len(side)-sub.Buffer:]
+				copy(pcm, pcm[len(pcm)-sub.Buffer:])
+				pcm = pcm[:sub.Buffer]
+			}
+			if len(side) > sub.Buffer {
+				copy(side, side[len(side)-sub.Buffer:])
+				side = side[:sub.Buffer]
 			}
 			if packet.Time.Sub(analyzed) < engine.AnalysisInterval(options.Styles) || len(pcm) < sub.Rate/3 {
 				continue
@@ -152,20 +156,32 @@ func Run(ctx context.Context, dirs map[string]string, options Options, changes <
 		case now := <-ticker.C:
 			if !now.Before(checkProcess) {
 				checkProcess = now.Add(600 * time.Millisecond)
-				all, listErr := win.Processes()
-				if listErr != nil {
-					status.Message = listErr.Error()
-				} else {
-					found := win.Find(all, options.Target)
-					if found.ID != status.PID {
-						disconnect()
-						status.PID = found.ID
+				reused := false
+				if status.PID != 0 && (options.Target.ID == status.PID || status.Area.Width > 0 || options.Paused) {
+					if alive, ok := win.ProcessAlive(status.PID); ok && alive {
+						reused = true
+						if !options.Paused && packets == nil {
+							monitor.started = now
+							packets, stopped, cancel = startCapture(ctx, status.PID)
+						}
 					}
-					if found.ID == 0 {
-						status.Message = "等待 " + options.Target.Name + " 启动"
-					} else if !options.Paused && packets == nil {
-						monitor.started = now
-						packets, stopped, cancel = startCapture(ctx, found.ID)
+				}
+				if !reused {
+					all, listErr := win.Processes()
+					if listErr != nil {
+						status.Message = listErr.Error()
+					} else {
+						found := win.Find(all, options.Target)
+						if found.ID != status.PID {
+							disconnect()
+							status.PID = found.ID
+						}
+						if found.ID == 0 {
+							status.Message = "等待 " + options.Target.Name + " 启动"
+						} else if !options.Paused && packets == nil {
+							monitor.started = now
+							packets, stopped, cancel = startCapture(ctx, found.ID)
+						}
 					}
 				}
 			}

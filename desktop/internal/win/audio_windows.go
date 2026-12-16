@@ -132,18 +132,26 @@ func connect(ctx context.Context, pid uint32) (*object, error) {
 	return handler.wait(ctx)
 }
 
+var downsamplerTaps [64]float64
+
+func init() {
+	for index := range downsamplerTaps {
+		phase := float64(index) - 31.5
+		downsamplerTaps[index] = math.Sin(.234*math.Pi*phase) / (math.Pi * phase) * (.5 - .5*math.Cos(2*math.Pi*float64(index)/63))
+	}
+}
+
 type converter struct {
-	taps, mid, side [64]float64
-	pos             int
+	mid, side [64]float64
+	pos       int
 }
 
 func downsampler() *converter {
-	filter := new(converter)
-	for index := range filter.taps {
-		phase := float64(index) - 31.5
-		filter.taps[index] = math.Sin(.234*math.Pi*phase) / (math.Pi * phase) * (.5 - .5*math.Cos(2*math.Pi*float64(index)/63))
-	}
-	return filter
+	return new(converter)
+}
+
+func (filter *converter) reset() {
+	*filter = converter{}
 }
 
 func (filter *converter) stereo(data []int16, frames int) ([]float64, []float64) {
@@ -161,7 +169,7 @@ func (filter *converter) stereo(data []int16, frames int) ([]float64, []float64)
 		filter.pos = (filter.pos + 1) & 63
 		if filter.pos&3 == 0 {
 			var sum, difference float64
-			for index, tap := range filter.taps {
+			for index, tap := range downsamplerTaps {
 				pos := (filter.pos + index) & 63
 				sum += tap * filter.mid[pos]
 				difference += tap * filter.side[pos]
@@ -182,10 +190,14 @@ type Packet struct {
 func Capture(ctx context.Context, pid uint32, output chan<- Packet) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	const rpcEChangedMode = syscall.Errno(0x80010106)
 	if err := windows.CoInitializeEx(0, 0); err != nil && err != syscall.Errno(1) {
-		return err
+		if err != rpcEChangedMode {
+			return err
+		}
+	} else {
+		defer windows.CoUninitialize()
 	}
-	defer windows.CoUninitialize()
 	client, err := connect(ctx, pid)
 	if err != nil {
 		return err
@@ -240,7 +252,7 @@ func Capture(ctx context.Context, pid uint32, output chan<- Packet) error {
 			}
 			packet := Packet{Time: time.Now(), Gap: dropped || flags&1 != 0}
 			if packet.Gap {
-				filter = downsampler()
+				filter.reset()
 			}
 			packet.PCM, packet.Side = filter.stereo(samples, int(frames))
 			if err = check("释放音频帧", capture.call(4, uintptr(frames))); err != nil {

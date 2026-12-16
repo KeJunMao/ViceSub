@@ -121,3 +121,39 @@ func TestDispatchOffsetsAndSilence(t *testing.T) {
 		t.Fatal("expired report persisted")
 	}
 }
+
+func TestNextChange(t *testing.T) {
+	start := time.Unix(300, 0)
+	styles := Defaults()
+	plays := Plays{
+		Radio: {Start: start, Track: &Track{Duration: 10, Cues: []Cue{{Start: 1, End: 5, Chinese: "一句"}}}},
+	}
+	if wait, ok := plays.NextChange(start, styles); !ok || wait != time.Second {
+		t.Fatalf("before cue start: got (%v, %v), want (1s, true)", wait, ok)
+	}
+	if wait, ok := plays.NextChange(start.Add(1050*time.Millisecond), styles); !ok || wait != 0 {
+		t.Fatalf("during fade-in: got (%v, %v), want (0, true)", wait, ok)
+	}
+	if wait, ok := plays.NextChange(start.Add(2*time.Second), styles); !ok || wait < 2800*time.Millisecond || wait > 2900*time.Millisecond {
+		t.Fatalf("during static hold: got (%v, %v), want ~2.86s", wait, ok)
+	}
+	if wait, ok := plays.NextChange(start.Add(4950*time.Millisecond), styles); !ok || wait != 0 {
+		t.Fatalf("during fade-out: got (%v, %v), want (0, true)", wait, ok)
+	}
+	if _, ok := plays.NextChange(start.Add(6*time.Second), styles); ok {
+		t.Fatal("after last cue should not schedule")
+	}
+
+	var queue DispatchQueue
+	style := styles[Police]
+	queue.Update(Play{Start: start, Track: &Track{Cues: []Cue{{End: 1, Chinese: "收到"}}}}, start, style)
+	if wait, ok := queue.NextChange(start.Add(time.Second), style); !ok || wait != 3*time.Second {
+		t.Fatalf("dispatch static hold: got (%v, %v), want (3s, true)", wait, ok)
+	}
+	if wait, ok := queue.NextChange(start.Add(4100*time.Millisecond), style); !ok || wait != 0 {
+		t.Fatalf("dispatch fade-out: got (%v, %v), want (0, true)", wait, ok)
+	}
+	if _, ok := queue.NextChange(start.Add(5*time.Second), style); ok {
+		t.Fatal("expired dispatch should not schedule")
+	}
+}
