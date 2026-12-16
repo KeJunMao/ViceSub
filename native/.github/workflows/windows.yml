@@ -1,0 +1,96 @@
+name: Windows
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: '0.13.7'
+          python-version: '3.14'
+          enable-cache: true
+      - name: Verify dependencies and tracked files
+        shell: pwsh
+        run: |
+          uv lock --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $blocked = git ls-files | Where-Object {
+            $_ -match '\.(asi|dll|exe|log|part|pdb|rpf|sqlite.*|vsc|zip|zst)$|^(build|dist|local|plugins|resources)/' -or
+            ($_ -match '(^|/)settings\.ini$' -and $_ -cne 'config/settings.ini')
+          }
+          if ($LASTEXITCODE -or $blocked) { throw "Unexpected tracked files $blocked" }
+      - name: Compile, run tests and verify installer
+        shell: pwsh
+        run: |
+          $arguments = @()
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $arguments = @('--tag', $env:GITHUB_REF_NAME) }
+          uv run --frozen python -m tools.release @arguments
+      - name: Generate Chinese release notes
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff
+        with:
+          version: v2.14.2
+          args: --current
+        env:
+          OUTPUT: notes.md
+      - name: Add installation instructions
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $changes = Get-Content notes.md -Raw -Encoding utf8
+          $guide = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_REF_NAME/docs/install.md"
+          @"
+          下载 **ViceSubNative-*-windows-x64.zip**，完整解压后双击 **Install.cmd**。需要 VISE 0.5.2 和 GTA VI 1.0.2.1。
+
+          初装时可导入本地字幕 ZIP 或确认下载。升级保留设置，字幕库相同且校验通过时跳过下载和建库。[安装与升级教程]($guide)
+
+          $changes
+          "@ | Set-Content dist/releases/notes.md -Encoding utf8NoBOM
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: vicesub-native-windows-x64
+          if-no-files-found: error
+          path: dist/releases/
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: vicesub-native-windows-x64
+      - name: Verify and publish the tested archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          package="ViceSubNative-${GITHUB_REF_NAME#v}-windows-x64.zip"
+          test -s notes.md
+          sha256sum --check "$package.sha256"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file notes.md \
+            --title "ViceSub Native $GITHUB_REF_NAME" "$package" "$package.sha256"

@@ -1,0 +1,30 @@
+[changelog]
+header = ""
+body = """
+{% for group, entries in commits | group_by(attribute="group") -%}
+### {{ group | split(pat=" ") | slice(start=1) | join(sep=" ") }}
+
+{% for entry in entries -%}
+- {{ entry.message | split(pat="\\n") | first | trim }}
+{% endfor %}
+{% endfor %}
+"""
+trim = true
+postprocessors = [
+    { pattern = '([\\`*_\[\]<>])', replace = '\$1' },
+]
+
+[git]
+tag_pattern = '^v[0-9]+\.[0-9]+\.[0-9]+$'
+conventional_commits = true
+filter_unconventional = false
+sort_commits = "oldest"
+commit_parsers = [
+    { field = "merge_commit", pattern = "true", skip = true },
+    { message = '^feat(\(.+\))?!?:', group = "1 ✨ 新增功能" },
+    { message = '^fix(\(.+\))?!?:', group = "2 🐛 问题修复" },
+    { message = '^perf(\(.+\))?!?:', group = "3 ⚡ 性能优化" },
+    { message = '^refactor(\(.+\))?!?:', group = "4 ♻️ 重构优化" },
+    { message = '^(docs|ci|build|test|chore)(\(.+\))?!?:', skip = true },
+    { message = '.*', group = "5 📌 其他更新" },
+]

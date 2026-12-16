@@ -1,0 +1,13 @@
+[project]
+name = "vicesub-native"
+version = "0.3.1"
+description = "Local subtitle catalog builder for the ViceSub Native VISE plugin"
+requires-python = ">=3.14"
+license = "GPL-3.0-only"
+dependencies = []
+
+[dependency-groups]
+dev = ["ziglang==0.17.1"]
+
+[tool.uv]
+package = false

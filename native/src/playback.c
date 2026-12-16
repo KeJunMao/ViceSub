@@ -1,0 +1,161 @@
+#include "playback.h"
+#include <string.h>
+
+bool playback_voice(Playback *player, Catalog *catalog, unsigned slot, uint32_t address, uint64_t start, enum Category role)
+{
+    if (slot > SECONDARY || (slot == SECONDARY && !player->dual))
+        return false;
+    Voice *voice = player->voices + slot;
+    voice->end = 0;
+    voice->speaker = 0;
+    if (address == UINT32_MAX || !catalog_read(catalog, address, &voice->recording))
+        return false;
+    if ((role != NPC && role != OFFICER) || !(player->enabled & (1u << role)) ||
+        (voice->recording.kind != role && !(voice->recording.kind == NPC && role == OFFICER)))
+        return false;
+    voice->recording.kind = role;
+    voice->start = start;
+    voice->end = start + voice->recording.duration;
+    return true;
+}
+
+static void select_recording(Recording *recording, Catalog *catalog, uint32_t address)
+{
+    if (address == UINT32_MAX)
+        recording->count = 0;
+    else if (!recording->count || recording->address != address)
+        catalog_read(catalog, address, recording);
+}
+
+void playback_dispatch(Playback *player, Catalog *catalog, const DispatchSample *samples, unsigned count)
+{
+    bool assigned[DISPATCH_ROWS] = {0};
+    for (unsigned slot = 0; slot < DISPATCH_ROWS; ++slot) {
+        DispatchVoice *voice = player->dispatch + slot;
+        unsigned index = 0;
+        while (index < count && (voice->sample.id != samples[index].id || voice->sample.address != samples[index].address))
+            ++index;
+        if (index == count) {
+            voice->sample.id = 0;
+        } else {
+            voice->sample = samples[index];
+            assigned[index] = true;
+        }
+    }
+    for (unsigned index = 0; index < count; ++index) {
+        if (assigned[index])
+            continue;
+        for (unsigned slot = 0; slot < DISPATCH_ROWS; ++slot) {
+            DispatchVoice *voice = player->dispatch + slot;
+            if (voice->sample.id)
+                continue;
+            select_recording(&voice->recording, catalog, samples[index].address);
+            if (voice->recording.count && voice->recording.kind >= CENTRAL && voice->recording.kind <= OFFICER_RADIO)
+                voice->sample = samples[index];
+            break;
+        }
+    }
+}
+
+void playback_track(Playback *player, Catalog *catalog, uint32_t address, uint32_t position)
+{
+    select_recording(&player->track, catalog, address);
+    if (player->track.kind != RADIO && player->track.kind != MUSIC)
+        player->track.count = 0;
+    player->position = position;
+    player->sampled = player->now;
+}
+
+static Caption text_of(const Recording *selected, const Cue *cue, unsigned language)
+{
+    Caption caption = {.language = language};
+    if (!cue)
+        return caption;
+    caption.kind = selected->kind;
+    memcpy(caption.zh, cue->zh, cue->zh_size);
+    memcpy(caption.original, cue->original, cue->original_size);
+    caption.alpha = 1.0f;
+    return caption;
+}
+
+static Caption caption_at(const Recording *selected, uint32_t position, unsigned language)
+{
+    const Cue *cue = recording_cue(selected, position);
+    Caption caption = text_of(selected, cue, language);
+    if (!cue)
+        return caption;
+    if (position - cue->start < 70)
+        caption.alpha = (position - cue->start) / 70.0f;
+    if (cue->end - position < 100 && caption.alpha > (cue->end - position) / 100.0f)
+        caption.alpha = (cue->end - position) / 100.0f;
+    return caption;
+}
+
+static float roll(uint32_t age)
+{
+    if (age >= 380)
+        return 0;
+    float progress = age / 380.0f;
+    return 1 - progress * progress * (3 - 2 * progress);
+}
+
+static void media_frame(Frame *frame, const Recording *track, uint32_t position, unsigned language)
+{
+    if (track->kind != MUSIC) {
+        frame->lines[PROGRAM] = caption_at(track, position, language);
+        return;
+    }
+    int index = recording_index(track, position);
+    if (index < 0)
+        return;
+    const Cue *active = &track->cues[index];
+    frame->shift = index ? roll(position - active->start) : 0;
+    float opacity = position >= active->end ? 0.65f : 1;
+    if (!index && position - active->start < 180)
+        opacity *= (position - active->start) / 180.0f;
+    for (int lane = LEAVING; lane <= UPCOMING; ++lane) {
+        int item = index + lane - ACTIVE;
+        if (item < 0 || item >= track->count || (lane == LEAVING && !frame->shift))
+            continue;
+        frame->lines[lane] = text_of(track, &track->cues[item], language);
+        frame->lines[lane].alpha = opacity;
+    }
+}
+
+Frame playback_frame(const Playback *player, unsigned language)
+{
+    Frame frame = {0};
+    for (unsigned index = PRIMARY; index <= SECONDARY; ++index) {
+        const Voice *voice = player->voices + index;
+        if (player->now < voice->start || player->now >= voice->end)
+            continue;
+        frame.lines[index] = caption_at(&voice->recording, (uint32_t)(player->now - voice->start), language);
+        frame.lines[index].speaker = voice->speaker;
+    }
+    Caption *first = frame.lines + PRIMARY, *second = frame.lines + SECONDARY;
+    if (first->alpha && second->alpha && first->kind == second->kind &&
+        !strcmp(first->zh, second->zh) && !strcmp(first->original, second->original)) {
+        if (first->speaker && second->speaker && first->speaker != second->speaker) {
+            first->partner = first->speaker > second->speaker ? first->speaker : second->speaker;
+            if (first->speaker > second->speaker)
+                first->speaker = second->speaker;
+        }
+        if (second->alpha > first->alpha)
+            first->alpha = second->alpha;
+        second->alpha = 0;
+    }
+    for (unsigned slot = 0; slot < DISPATCH_ROWS; ++slot) {
+        const DispatchVoice *voice = player->dispatch + slot;
+        if (voice->sample.id && (player->enabled & (1u << voice->recording.kind))) {
+            frame.dispatch_ids[slot] = voice->sample.id;
+            frame.lines[DISPATCH + slot] = caption_at(&voice->recording, voice->sample.position, language);
+            frame.lines[DISPATCH + slot].speaker = voice->sample.speaker;
+        }
+    }
+    if (player->track.count && (player->enabled & (1u << player->track.kind))) {
+        uint64_t elapsed = player->now - player->sampled;
+        uint32_t position = player->position + (player->track.kind == MUSIC && elapsed <= 120 ? (uint32_t)elapsed : 0);
+        media_frame(&frame, &player->track, position, language);
+    }
+    return frame;
+}
