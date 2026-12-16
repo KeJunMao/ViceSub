@@ -14,6 +14,8 @@ static _Thread_local Request *binding;
 static uintptr_t image_base;
 static SRWLOCK lock = SRWLOCK_INIT;
 static const Catalog *active;
+static vise_host_api_v1 hook_api;
+static vise_handle_t hook_handles[4];
 static Request queue[REQUEST_LIMIT];
 static unsigned count;
 static LONG dropped;
@@ -107,7 +109,7 @@ static int bind_wave(const uint8_t *sound, const void *bank)
         InterlockedIncrement(&indexed);
     if (result == 1)
         InterlockedIncrement(&succeeded);
-    if (result != 1 || request.address == UINT32_MAX)
+    if (result != 1 || !sound || request.address == UINT32_MAX)
         return result;
     uint16_t index;
     uint32_t stream;
@@ -152,14 +154,17 @@ static bool matches_directory(const Request *request, uintptr_t directory)
     if (directory == request->directory)
         return true;
     static uint32_t copy[65535 + 6];
-    if (!active || !read_audio(directory, copy, 16) || copy[0] != 0x54414441 || copy[1] != 0xff020001 ||
+    if (!read_audio(directory, copy, 16) || copy[0] != 0x54414441 || copy[1] != 0xff020001 ||
         copy[2] <= request->index || copy[2] > 65535)
         return false;
     unsigned words = copy[2] + 6;
     if (!read_audio(directory, copy, words * sizeof *copy) || copy[2] != words - 6)
         return false;
-    const Bank *bank = catalog_bank(active, copy, copy + 4);
-    return bank && bank->offset == request->offset && (copy[4 + request->index] & 0x1fffffff) == request->stream;
+    AcquireSRWLockShared(&lock);
+    const Bank *bank = active ? catalog_bank(active, copy, copy + 4) : NULL;
+    bool matched = bank && bank->offset == request->offset && (copy[4 + request->index] & 0x1fffffff) == request->stream;
+    ReleaseSRWLockShared(&lock);
+    return matched;
 }
 
 bool audio_find(Request **requests, unsigned length)
@@ -322,19 +327,29 @@ vise_status_t audio_start(const vise_host_api_v1 *api, const Catalog *catalog)
         {.size = sizeof(vise_hook_desc_v1), .target_rva = 0x04fff770, .detour = (void *)bind_wave,
          .original = &bind_original, .expected = bind_bytes, .expected_len = sizeof bind_bytes}
     };
-    vise_handle_t handles[sizeof hooks / sizeof *hooks] = {0};
+    memset(hook_handles, 0, sizeof hook_handles);
+    hook_api = *api;
+    InterlockedExchange(&dropped, 0);
+    InterlockedExchange(&calls, 0);
+    InterlockedExchange(&succeeded, 0);
+    InterlockedExchange(&located, 0);
+    InterlockedExchange(&indexed, 0);
+    InterlockedExchange(&bound, 0);
+    searches = linked = unavailable = ambiguous = 0;
+    AcquireSRWLockExclusive(&lock);
     active = catalog;
     image_base = image.base_address;
+    count = 0;
+    ReleaseSRWLockExclusive(&lock);
     for (unsigned index = 0; index < sizeof hooks / sizeof *hooks; ++index) {
-        vise_status_t status = api->register_hook(api->ctx, &hooks[index], &handles[index]);
+        vise_status_t status = api->register_hook(api->ctx, &hooks[index], &hook_handles[index]);
         if (status != VISE_OK) {
             if (hooks[index].original == &bind_original) {
+                hook_handles[index] = (vise_handle_t){0};
                 const char message[] = "[ViceSubNative] Optional channel observer unavailable, using resource queries";
                 api->log(api->ctx, VISE_LOG_INFO, (vise_str_view_t){message, sizeof message - 1});
                 continue;
             }
-            while (index)
-                api->unregister_hook(api->ctx, handles[--index]);
             audio_stop();
             return status;
         }
@@ -367,6 +382,14 @@ unsigned audio_drain(Request *batch, unsigned *lost)
 
 void audio_stop(void)
 {
+    if (hook_api.unregister_hook) {
+        for (unsigned index = sizeof hook_handles / sizeof *hook_handles; index > 0; --index) {
+            if (vise_handle_valid(hook_handles[index - 1]))
+                hook_api.unregister_hook(hook_api.ctx, hook_handles[index - 1]);
+        }
+    }
+    memset(hook_handles, 0, sizeof hook_handles);
+    hook_api = (vise_host_api_v1){0};
     AcquireSRWLockExclusive(&lock);
     active = NULL;
     image_base = 0;

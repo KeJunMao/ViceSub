@@ -35,6 +35,8 @@ typedef struct {
 
 static DispatchRow rows[DISPATCH_ROWS];
 static bool was_animated;
+static SRWLOCK lifecycle = SRWLOCK_INIT;
+static bool hud_ready;
 static SRWLOCK guard = SRWLOCK_INIT;
 static Scene current;
 static Geometry viewport;
@@ -236,13 +238,29 @@ const uint8_t *hud_rasterize(const Caption *caption, bool speakers)
 
 bool hud_init(Style options)
 {
+    AcquireSRWLockExclusive(&lifecycle);
     style = options;
+    bridge = (CanvasBridge){0};
+    memset(rows, 0, sizeof rows);
+    was_animated = false;
+    last_view = (EditorView){0};
+    last_channel = (Channel){0};
+    mask_top = rgba_top = 0;
+    mask_bottom = rgba_bottom = CANVAS_HEIGHT;
+    AcquireSRWLockExclusive(&guard);
+    current = (Scene){0};
+    viewport = (Geometry){0};
+    ReleaseSRWLockExclusive(&guard);
     HMODULE core = GetModuleHandleW(L"vise_core.dll");
-    if (!core)
-        return false;
-    GetBridge get = (GetBridge)(void *)GetProcAddress(core, "vise_core_get_ui_bridge");
-    return get && get(&bridge, sizeof bridge) && bridge.size >= sizeof bridge &&
-        bridge.create && bridge.update && bridge.draw && bridge.destroy;
+    bool ok = false;
+    if (core) {
+        GetBridge get = (GetBridge)(void *)GetProcAddress(core, "vise_core_get_ui_bridge");
+        ok = get && get(&bridge, sizeof bridge) && bridge.size >= sizeof bridge &&
+            bridge.create && bridge.update && bridge.draw && bridge.destroy;
+    }
+    hud_ready = ok;
+    ReleaseSRWLockExclusive(&lifecycle);
+    return ok;
 }
 
 void hud_publish(const Scene *scene)
@@ -586,6 +604,24 @@ static void lyrics(const vise_draw_api_v1 *draw, Geometry *geometry, Scene *scen
     }
 }
 
+static bool same_editor_view(const EditorView *first, const EditorView *second)
+{
+    return first->open == second->open && first->undo == second->undo &&
+        first->redo == second->redo && first->failed == second->failed &&
+        first->cursor == second->cursor && first->group == second->group &&
+        first->hover == second->hover && first->panel_x == second->panel_x &&
+        first->panel_y == second->panel_y && first->mouse_x == second->mouse_x &&
+        first->mouse_y == second->mouse_y;
+}
+
+static bool same_channel(const Channel *first, const Channel *second)
+{
+    return first->horizontal == second->horizontal && first->vertical == second->vertical &&
+        first->size == second->size && first->opacity == second->opacity &&
+        first->language == second->language && first->enabled == second->enabled &&
+        first->color == second->color;
+}
+
 static void tools(const vise_draw_api_v1 *draw, const Geometry *geometry, const Scene *scene)
 {
     if (!create_surface())
@@ -599,7 +635,7 @@ static void tools(const vise_draw_api_v1 *draw, const Geometry *geometry, const 
         toolbox = bridge.create(bridge.ctx, CANVAS_WIDTH, CANVAS_HEIGHT);
     if (!toolbox)
         return;
-    if (memcmp(&last_view, &view, sizeof view) || memcmp(&last_channel, &channel, sizeof channel)) {
+    if (!same_editor_view(&last_view, &view) || !same_channel(&last_channel, &channel)) {
         memset(mask, 0, sizeof rgba);
         mask_top = rgba_top = 0;
         mask_bottom = rgba_bottom = CANVAS_HEIGHT;
@@ -632,6 +668,11 @@ void VISE_CALL hud_draw(void *user, const vise_draw_api_v1 *draw)
     (void)user;
     if (!draw || draw->viewport_width <= 0 || draw->viewport_height <= 0)
         return;
+    AcquireSRWLockShared(&lifecycle);
+    if (!hud_ready) {
+        ReleaseSRWLockShared(&lifecycle);
+        return;
+    }
     AcquireSRWLockShared(&guard);
     Scene scene = current;
     Box previous_secondary = viewport.width == draw->viewport_width && viewport.height == draw->viewport_height
@@ -645,17 +686,22 @@ void VISE_CALL hud_draw(void *user, const vise_draw_api_v1 *draw)
     AcquireSRWLockExclusive(&guard);
     viewport = geometry;
     ReleaseSRWLockExclusive(&guard);
+    ReleaseSRWLockShared(&lifecycle);
 }
 
 void hud_close(void)
 {
+    AcquireSRWLockExclusive(&lifecycle);
+    hud_ready = false;
     memset(rows, 0, sizeof rows);
-    if (toolbox)
+    was_animated = false;
+    if (toolbox && bridge.destroy)
         bridge.destroy(bridge.ctx, toolbox);
     toolbox = 0;
-    last_view.open = false;
+    last_view = (EditorView){0};
+    last_channel = (Channel){0};
     for (unsigned index = 0; index < LANE_COUNT; ++index) {
-        if (layers[index].canvas)
+        if (layers[index].canvas && bridge.destroy)
             bridge.destroy(bridge.ctx, layers[index].canvas);
         layers[index] = (Layer){0};
     }
@@ -668,6 +714,12 @@ void hud_close(void)
         DeleteDC(context);
         context = NULL;
     }
+    bridge = (CanvasBridge){0};
     mask_top = rgba_top = 0;
     mask_bottom = rgba_bottom = CANVAS_HEIGHT;
+    AcquireSRWLockExclusive(&guard);
+    current = (Scene){0};
+    viewport = (Geometry){0};
+    ReleaseSRWLockExclusive(&guard);
+    ReleaseSRWLockExclusive(&lifecycle);
 }
