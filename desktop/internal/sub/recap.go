@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/klauspost/compress/s2"
@@ -63,6 +64,62 @@ func (last *position) repeated(now time.Time, kind Kind, card Card) bool {
 	return true
 }
 
+type recapStore struct {
+	mu     sync.RWMutex
+	file   *os.File
+	closed bool
+}
+
+func (store *recapStore) name() string {
+	if store == nil {
+		return ""
+	}
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	if store.file == nil {
+		return ""
+	}
+	return store.file.Name()
+}
+
+func (store *recapStore) writeAt(data []byte, offset int64) error {
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	if store.closed || store.file == nil {
+		return os.ErrClosed
+	}
+	_, err := store.file.WriteAt(data, offset)
+	return err
+}
+
+func (store *recapStore) readAt(data []byte, offset int64) error {
+	if store == nil {
+		return os.ErrClosed
+	}
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	if store.closed || store.file == nil {
+		return os.ErrClosed
+	}
+	_, err := store.file.ReadAt(data, offset)
+	return err
+}
+
+func (store *recapStore) close() {
+	if store == nil {
+		return
+	}
+	store.mu.Lock()
+	if !store.closed {
+		store.closed = true
+		if store.file != nil {
+			store.file.Close()
+			store.file = nil
+		}
+	}
+	store.mu.Unlock()
+}
+
 type Recap struct {
 	RecapSnapshot
 	Counts [Count]int
@@ -70,10 +127,19 @@ type Recap struct {
 }
 
 type RecapSnapshot struct {
-	file    *os.File
+	store   *recapStore
 	offsets []uint32
 	recent  []Entry
 	Dropped int
+}
+
+func (recap *Recap) Snapshot() RecapSnapshot {
+	return RecapSnapshot{
+		store:   recap.store,
+		offsets: slices.Clone(recap.offsets),
+		recent:  slices.Clone(recap.recent),
+		Dropped: recap.Dropped,
+	}
 }
 
 func (recap RecapSnapshot) Len() int {
@@ -81,9 +147,7 @@ func (recap RecapSnapshot) Len() int {
 }
 
 func (recap *Recap) Reset() {
-	if recap.file != nil {
-		recap.file.Close()
-	}
+	recap.store.close()
 	*recap = Recap{}
 }
 
@@ -142,12 +206,12 @@ func (recap *Recap) archive(entries []Entry) bool {
 	if recap.Dropped != 0 || len(recap.offsets) >= recapMaxBlocks {
 		return false
 	}
-	if recap.file == nil {
+	if recap.store == nil {
 		file, err := openRecapFile()
 		if err != nil {
 			return false
 		}
-		recap.file = file
+		recap.store = &recapStore{file: file}
 	}
 	var buffer bytes.Buffer
 	if err := gob.NewEncoder(&buffer).Encode(entries); err != nil {
@@ -159,7 +223,7 @@ func (recap *Recap) archive(entries []Entry) bool {
 	if end > recapMaxBytes {
 		return false
 	}
-	if _, err := recap.file.WriteAt(data, start); err != nil {
+	if err := recap.store.writeAt(data, start); err != nil {
 		return false
 	}
 	recap.offsets = append(recap.offsets, uint32(end))
@@ -172,7 +236,7 @@ func (recap RecapSnapshot) block(index int) ([]Entry, error) {
 	}
 	start := recap.offset(index)
 	data := make([]byte, recap.offset(index+1)-start)
-	if _, err := recap.file.ReadAt(data, start); err != nil {
+	if err := recap.store.readAt(data, start); err != nil {
 		return nil, err
 	}
 	raw, err := s2.Decode(nil, data)

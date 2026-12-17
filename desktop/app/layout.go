@@ -76,14 +76,21 @@ func (view view) dialog(id int, title string, height core.Points, render func(*c
 	}}
 }
 
-func (view view) settingGroup(first, second core.Node) core.View {
-	card := view.card(first)
-	card.Style.Gap, card.Style.Padding, card.Style.CornerRadius = 0, core.Symmetric(2, 16), 16
-	if second != nil {
-		divider := view.divider()
-		divider.Style.Margin.Left = 30
-		card.Children = append(card.Children, divider, second)
+func (view view) settingGroup(items ...core.Node) core.View {
+	var children []core.Node
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if len(children) > 0 {
+			divider := view.divider()
+			divider.Style.Margin.Left = 30
+			children = append(children, divider)
+		}
+		children = append(children, item)
 	}
+	card := view.card(children...)
+	card.Style.Gap, card.Style.Padding, card.Style.CornerRadius = 0, core.Symmetric(2, 16), 16
 	return card
 }
 
@@ -124,7 +131,11 @@ func (view view) preferences(cx *core.Scope) core.Node {
 				OnChange: func(on bool) { view.edit(func(config *preferences) { config.Night = on }) }}),
 		view.settingRow(lucide.PictureInPicture2(), "切到其他窗口时继续显示字幕", nil,
 			ui.Switch{Label: "切出后继续显示", Checked: func() bool { return view.config.Get().Background },
-				OnChange: func(on bool) { view.edit(func(config *preferences) { config.Background = on }) }})),
+				OnChange: func(on bool) { view.edit(func(config *preferences) { config.Background = on }) }}),
+		view.settingRow(lucide.EyeOff(), "防插帧与录屏捕获", func() string {
+			return "使用小黄鸭等插帧工具时建议开启，无字幕时自动隐藏覆盖层，录屏也不会拍到字幕"
+		}, ui.Switch{Label: "防插帧/录屏捕获", Checked: func() bool { return view.config.Get().ExcludeFromCapture },
+			OnChange: func(on bool) { view.edit(func(config *preferences) { config.ExcludeFromCapture = on }) }})),
 		view.settingGroup(
 			view.settingRow(lucide.Gamepad2(), "游戏连接", func() string {
 				return view.config.Get().Process + "  ·  " + view.status.Get().Message

@@ -55,14 +55,17 @@ func (entry dispatchEntry) ready(style Style) time.Time {
 	return start
 }
 
-func (entry dispatchEntry) opacity(now time.Time, style Style) float64 {
+func (entry dispatchEntry) fadeStart(style Style) time.Time {
 	end := time.Duration(entry.play.Track.Cues[0].End * float64(time.Second))
 	hold := 3 * time.Second
 	if !entry.superseded {
 		hold += time.Duration(style.ExtraSeconds) * time.Second
 	}
-	fade := entry.play.Start.Add(end + time.Duration(style.Offset)*time.Millisecond + hold)
-	return min(1, 1-now.Sub(fade).Seconds()/.35)
+	return entry.play.Start.Add(end + time.Duration(style.Offset)*time.Millisecond + hold)
+}
+
+func (entry dispatchEntry) opacity(now time.Time, style Style) float64 {
+	return min(1, 1-now.Sub(entry.fadeStart(style)).Seconds()/.35)
 }
 
 func (queue *DispatchQueue) advance(now time.Time, style Style) {
@@ -135,4 +138,31 @@ func (queue DispatchQueue) View(now time.Time, style Style) Card {
 		card.Dispatch[index] = DispatchMessage{card.Lines[1], card.Role, card.Opacity, card.play}
 	}
 	return card
+}
+
+func (queue DispatchQueue) NextChange(now time.Time, style Style) (time.Duration, bool) {
+	if !style.Enabled || !queue.Active() {
+		return 0, false
+	}
+	queue.advance(now, style)
+	if !queue.Active() {
+		return 0, false
+	}
+	var earliest time.Duration
+	pending := false
+	for _, entry := range queue.entries[:queue.count] {
+		var wait time.Duration
+		if !entry.shown {
+			wait = entry.ready(style).Sub(now)
+		} else {
+			wait = entry.fadeStart(style).Sub(now)
+		}
+		if wait <= 0 {
+			return 0, true
+		}
+		if !pending || wait < earliest {
+			earliest, pending = wait, true
+		}
+	}
+	return earliest, pending
 }

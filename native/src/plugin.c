@@ -32,6 +32,43 @@ static uint64_t next_track, next_stats, next_speech;
 static uint32_t previous_timer;
 static unsigned requests, matched, dropped, radius, radio_radius;
 static wchar_t root[900], settings[1024];
+static vise_handle_t tick_handle, hud_handle, key_handle;
+static double ui_time;
+static int previous_speakers = -2;
+typedef struct {
+    uint32_t last_station, last_track, last_address, pending, source;
+    uint32_t last_player_station, last_player_track;
+    float clock;
+    uint64_t advanced;
+    VehicleRadio previous;
+    NearbyRadio previous_receiver;
+    bool initialized, last_started, last_retuning, last_playing, left_vehicle;
+} RadioState;
+static RadioState radio_state;
+
+static void reset_state(void)
+{
+    AcquireSRWLockExclusive(&key_guard);
+    queued = 0;
+    memset(keys, 0, sizeof keys);
+    ReleaseSRWLockExclusive(&key_guard);
+    memset(&player, 0, sizeof player);
+    signals = (Signals){0};
+    layout = (Layout){0};
+    editor = (Editor){0};
+    capture_input = NULL;
+    menu_open = NULL;
+    visible = require_incident = false;
+    diagnostics = BASIC_LOG;
+    next_track = next_stats = next_speech = 0;
+    previous_timer = 0;
+    requests = matched = dropped = radius = radio_radius = 0;
+    tick_handle = hud_handle = key_handle = (vise_handle_t){0};
+    ui_time = 0;
+    previous_speakers = -2;
+    radio_state = (RadioState){.last_address = UINT32_MAX, .pending = UINT32_MAX, .source = UINT32_MAX, .clock = -1};
+    world_reset();
+}
 
 static void log_message(const char *format, ...)
 {
@@ -85,41 +122,33 @@ static float track_seconds(uint64_t hash, uint32_t station)
 
 static bool radio_progressing(uint64_t now, float clock, bool reset)
 {
-    static float previous = -1;
-    static uint64_t advanced;
-    if (reset || previous < 0 || clock < previous)
-        advanced = 0;
-    else if (clock > previous)
-        advanced = now;
-    previous = clock;
-    return advanced && now - advanced <= RADIO_STALL_MS;
+    if (reset || radio_state.clock < 0 || clock < radio_state.clock)
+        radio_state.advanced = 0;
+    else if (clock > radio_state.clock)
+        radio_state.advanced = now;
+    radio_state.clock = clock;
+    return radio_state.advanced && now - radio_state.advanced <= RADIO_STALL_MS;
 }
 
 static void sync_radio(void)
 {
-    static uint32_t last_station, last_track, last_address = UINT32_MAX, pending = UINT32_MAX;
-    static uint32_t last_player_station, last_player_track;
-    static uint32_t source = UINT32_MAX;
-    static VehicleRadio previous;
-    static NearbyRadio previous_receiver;
-    static bool initialized, last_started, last_retuning, last_playing, left_vehicle;
     VehicleRadio vehicle;
     bool valid = world_radio(&host, &vehicle);
     bool driving = vehicle.low || vehicle.high;
     bool unavailable = driving && (vehicle.equipped == 0 || vehicle.law);
-    bool switched = vehicle.low != previous.low || vehicle.high != previous.high;
+    bool switched = vehicle.low != radio_state.previous.low || vehicle.high != radio_state.previous.high;
     uint32_t station = native(0x0329d4db2fc4c2d5ULL, 0, 0);
     bool tuned = station && station != 0x077e9145;
     bool started = tuned && native(0x53342055dcf38688ULL, 0, 1) == 1;
     bool retuning = tuned && native(0xb5deb19a5eae58c6ULL, 0, 0);
     uint32_t track = tuned ? native(0x82c12348be8ef532ULL, station, 1) : 0;
-    if (driving || station != last_player_station || track != last_player_track || !started)
-        left_vehicle = false;
+    if (driving || station != radio_state.last_player_station || track != radio_state.last_player_track || !started)
+        radio_state.left_vehicle = false;
     else if (switched)
-        left_vehicle = true;
-    last_player_station = station;
-    last_player_track = track;
-    bool search = valid && !driving && !retuning && (!started || left_vehicle);
+        radio_state.left_vehicle = true;
+    radio_state.last_player_station = station;
+    radio_state.last_player_track = track;
+    bool search = valid && !driving && !retuning && (!started || radio_state.left_vehicle);
     NearbyRadio receiver = world_nearby_radio(&host, player.now, search ? radio_radius : 0,
                                              diagnostics == AUDIO_TRACE ? trace_write : NULL);
     if (receiver.selected) {
@@ -127,10 +156,10 @@ static void sync_radio(void)
         track = native(0x82c12348be8ef532ULL, station, 1);
         started = tuned = true;
     }
-    switched |= receiver.selected != previous_receiver.selected ||
-                (receiver.selected && (receiver.low != previous_receiver.low || receiver.high != previous_receiver.high));
-    bool changed = station != last_station || track != last_track;
-    bool playing = valid && !unavailable && started && !retuning && track && (!left_vehicle || receiver.selected) &&
+    switched |= receiver.selected != radio_state.previous_receiver.selected ||
+                (receiver.selected && (receiver.low != radio_state.previous_receiver.low || receiver.high != radio_state.previous_receiver.high));
+    bool changed = station != radio_state.last_station || track != radio_state.last_track;
+    bool playing = valid && !unavailable && started && !retuning && track && (!radio_state.left_vehicle || receiver.selected) &&
                    (!driving || (vehicle.on && vehicle.station == station));
     bool inspect_track = diagnostics == AUDIO_TRACE && track;
     float clock = playing || inspect_track ? track_seconds(0x9f04fc8ddb7dc4caULL, station) : -1;
@@ -139,8 +168,8 @@ static void sync_radio(void)
     playing = playing && clock >= 0 && !waiting;
     float seconds = playing ? clock : -1;
     bool recent_source = player.now - signals.radio_time <= RADIO_SOURCE_MS;
-    if (switched || changed || !playing || !last_playing) {
-        pending = source = UINT32_MAX;
+    if (switched || changed || !playing || !radio_state.last_playing) {
+        radio_state.pending = radio_state.source = UINT32_MAX;
         if ((!receiver.selected && (switched || !playing)) || !recent_source)
             signals.radio_source = UINT32_MAX;
     }
@@ -157,31 +186,31 @@ static void sync_radio(void)
             if (recent_source && signals.radio_source != UINT32_MAX) {
                 const Program *candidate = catalog_program(&catalog, station, duration, signals.radio_source);
                 if (candidate && candidate->address == signals.radio_source)
-                    source = signals.radio_source;
+                    radio_state.source = signals.radio_source;
             }
-            program = catalog_resolve(&catalog, station, duration, source, &match);
-            if (program && pending == program->address)
+            program = catalog_resolve(&catalog, station, duration, radio_state.source, &match);
+            if (program && radio_state.pending == program->address)
                 address = program->address;
         }
     }
-    pending = program ? program->address : UINT32_MAX;
+    radio_state.pending = program ? program->address : UINT32_MAX;
     playback_track(&player, &catalog, address, seconds >= 0 ? (uint32_t)(seconds * 1000) : 0);
     if (diagnostics == AUDIO_TRACE) {
         trace_radio(player.now, (RadioTrace){
             .match = match, .station = station, .track = track, .entity = vehicle.station,
-            .clock = clock, .length = length, .song = song, .source = source,
-            .recent = signals.radio_source, .candidate = pending, .address = address,
+            .clock = clock, .length = length, .song = song, .source = radio_state.source,
+            .recent = signals.radio_source, .candidate = radio_state.pending, .address = address,
             .vehicle = driving, .on = vehicle.on, .equipped = vehicle.equipped, .law = vehicle.law,
             .started = started, .retuning = retuning, .receiver = receiver, .search = search && radio_radius,
-            .radius = radio_radius, .player_station = last_player_station,
-            .valid = valid, .unavailable = unavailable, .tuned = tuned, .left_vehicle = left_vehicle,
+            .radius = radio_radius, .player_station = radio_state.last_player_station,
+            .valid = valid, .unavailable = unavailable, .tuned = tuned, .left_vehicle = radio_state.left_vehicle,
             .waiting = waiting, .decoded = player.track.count != 0, .podcast = program && program->mode == PODCAST
         });
     }
-    if (!initialized || switched || changed || last_address != address || playing != last_playing ||
-        vehicle.on != previous.on || vehicle.station != previous.station ||
-        vehicle.equipped != previous.equipped || vehicle.law != previous.law ||
-        last_started != started || last_retuning != retuning)
+    if (!radio_state.initialized || switched || changed || radio_state.last_address != address || playing != radio_state.last_playing ||
+        vehicle.on != radio_state.previous.on || vehicle.station != radio_state.previous.station ||
+        vehicle.equipped != radio_state.previous.equipped || vehicle.law != radio_state.previous.law ||
+        radio_state.last_started != started || radio_state.last_retuning != retuning)
         log_message("[ViceSubNative] media t=%llu station=%08x track=%08x vehicle=%d on=%d entityStation=%08x "
                     "started=%d retuning=%d seconds=%.3f durationMs=%u stream=%08x nearby=%d meters=%.2f "
                     "equipped=%d law=%d result=%s",
@@ -189,17 +218,17 @@ static void sync_radio(void)
                     seconds, duration, program ? program->stream : 0, receiver.selected, receiver.distance,
                     vehicle.equipped, vehicle.law, unavailable ? "no-receiver" : retuning ? "retuning" : !playing ? "off" :
                     !player.track.count ? (program ? "checking" : "unmapped") :
-                    player.track.kind == MUSIC ? "song" : source == address ? "resource+clock" :
+                    player.track.kind == MUSIC ? "song" : radio_state.source == address ? "resource+clock" :
                     program && program->mode == PODCAST ? "podcast-duration" : "station+duration");
-    initialized = true;
-    previous = vehicle;
-    previous_receiver = receiver;
-    last_started = started;
-    last_retuning = retuning;
-    last_playing = playing;
-    last_station = station;
-    last_track = track;
-    last_address = address;
+    radio_state.initialized = true;
+    radio_state.previous = vehicle;
+    radio_state.previous_receiver = receiver;
+    radio_state.last_started = started;
+    radio_state.last_retuning = retuning;
+    radio_state.last_playing = playing;
+    radio_state.last_station = station;
+    radio_state.last_track = track;
+    radio_state.last_address = address;
 }
 
 static void VISE_CALL key(void *user, uint32_t code, int32_t down, uint32_t modifiers)
@@ -303,7 +332,6 @@ static void input(const Frame *live)
 static void VISE_CALL tick(void *user, double seconds)
 {
     (void)user;
-    static double ui_time;
     if (seconds > 0 && seconds < 30)
         ui_time += seconds * 1000;
     uint32_t timer = native(0x582c0998b0981713ULL, 0, 0);
@@ -356,7 +384,6 @@ static void VISE_CALL tick(void *user, double seconds)
     }
     Frame live = playback_frame(&player, BILINGUAL);
     input(&live);
-    static int previous_speakers = -2;
     int speakers = profile_speakers();
     if (previous_speakers != speakers) {
         log_message("[ViceSubNative] profile subtitlesSpeaker=%s",
@@ -389,6 +416,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
         return VISE_ERR_ABI_MISMATCH;
     *info = (vise_plugin_info_v1){sizeof *info, VISE_ABI_MAJOR, VISE_ABI_MINOR,
         {"ViceSub Native", 14}, {VSN_VERSION, sizeof VSN_VERSION - 1}, {"ViceSub Native contributors", 27}};
+    reset_state();
     host = *api;
     host.size = sizeof host;
     wchar_t data[1024];
@@ -399,8 +427,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
     visible = option(L"Enabled", 1, 0, 1);
     layout_read(&layout, settings);
     HMODULE core = GetModuleHandleW(L"vise_core.dll");
-    capture_input = (void (VISE_CALL *)(int))(void *)GetProcAddress(core, "vise_core_set_input_capture");
-    menu_open = (void (VISE_CALL *)(int))(void *)GetProcAddress(core, "vise_core_set_menu_open");
+    if (core) {
+        capture_input = (void (VISE_CALL *)(int))(void *)GetProcAddress(core, "vise_core_set_input_capture");
+        menu_open = (void (VISE_CALL *)(int))(void *)GetProcAddress(core, "vise_core_set_menu_open");
+    }
     diagnostics = option(L"Diagnostics", BASIC_LOG, BASIC_LOG, AUDIO_TRACE);
     radius = option(L"DialogueMeters", 12, 1, 30);
     radio_radius = option(L"RadioMeters", 12, 0, 30);
@@ -419,6 +449,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
     if (!hud_init(style)) {
         log_message("[ViceSubNative] VISE canvas bridge unavailable");
         catalog_close(&catalog);
+        reset_state();
         return VISE_ERR_NOT_SUPPORTED;
     }
     if (diagnostics == AUDIO_TRACE) {
@@ -429,24 +460,25 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
                     player.delay, layout.channels[DISPATCHES].enabled, layout.channels[BROADCAST].enabled,
                     layout.channels[SONG].enabled, player.dispatch_hold);
     }
-    vise_handle_t timer = {0}, hud = {0}, keyboard = {0};
-    vise_status_t status = api->register_hud(api->ctx, hud_draw, NULL, &hud);
+    vise_status_t status = api->register_hud(api->ctx, hud_draw, NULL, &hud_handle);
     if (status == VISE_OK)
-        status = api->register_tick(api->ctx, tick, NULL, &timer);
+        status = api->register_tick(api->ctx, tick, NULL, &tick_handle);
     if (status == VISE_OK)
-        status = api->register_key(api->ctx, key, NULL, &keyboard);
+        status = api->register_key(api->ctx, key, NULL, &key_handle);
     if (status == VISE_OK)
         status = audio_start(api, &catalog, diagnostics == AUDIO_TRACE);
     if (status != VISE_OK) {
-        if (vise_handle_valid(keyboard))
-            api->unregister_key(api->ctx, keyboard);
-        if (vise_handle_valid(timer))
-            api->unregister_tick(api->ctx, timer);
-        if (vise_handle_valid(hud))
-            api->unregister_hud(api->ctx, hud);
+        if (api->unregister_key && vise_handle_valid(key_handle))
+            api->unregister_key(api->ctx, key_handle);
+        if (api->unregister_tick && vise_handle_valid(tick_handle))
+            api->unregister_tick(api->ctx, tick_handle);
+        if (api->unregister_hud && vise_handle_valid(hud_handle))
+            api->unregister_hud(api->ctx, hud_handle);
         log_message("[ViceSubNative] Registration failed (%d), check game build and conflicting plugins", status);
         trace_close();
+        hud_close();
         catalog_close(&catalog);
+        reset_state();
         return status;
     }
     if (diagnostics == AUDIO_TRACE) {
@@ -463,7 +495,19 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
 
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *api)
 {
-    (void)api;
+    const vise_host_api_v1 *host_api = api ? api : &host;
+    if (host_api->unregister_key && vise_handle_valid(key_handle)) {
+        host_api->unregister_key(host_api->ctx, key_handle);
+        key_handle = (vise_handle_t){0};
+    }
+    if (host_api->unregister_tick && vise_handle_valid(tick_handle)) {
+        host_api->unregister_tick(host_api->ctx, tick_handle);
+        tick_handle = (vise_handle_t){0};
+    }
+    if (host_api->unregister_hud && vise_handle_valid(hud_handle)) {
+        host_api->unregister_hud(host_api->ctx, hud_handle);
+        hud_handle = (vise_handle_t){0};
+    }
     if (editor.view.open)
         finish_edit(DISCARD_EDIT);
     profile_stop();
@@ -471,4 +515,5 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *api)
     trace_close();
     hud_close();
     catalog_close(&catalog);
+    reset_state();
 }

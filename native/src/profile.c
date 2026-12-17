@@ -96,14 +96,32 @@ static int find_profile(const wchar_t *root, unsigned level, int *profiles)
     return result;
 }
 
-int profile_read(const wchar_t *runner)
+static int read_saves(const wchar_t *saves)
 {
-    wchar_t saves[1024];
-    if (swprintf(saves, 1024, L"%ls\\data\\7952987A\\saves", runner) < 0)
-        return -1;
     int profiles = 0;
     int result = find_profile(saves, 0, &profiles);
     return profiles == 1 ? result : -1;
+}
+
+int profile_read(const wchar_t *runner)
+{
+    wchar_t saves[1024];
+    if (swprintf(saves, 1024, L"%ls\\data\\7952987A\\saves", runner) > 0 &&
+        GetFileAttributesW(saves) != INVALID_FILE_ATTRIBUTES)
+        return read_saves(saves);
+    wchar_t data_dir[900];
+    DWORD length = GetEnvironmentVariableW(L"LARP_DATA_DIR", data_dir, 900);
+    if (length > 0 && length < 900 && swprintf(saves, 1024, L"%ls\\7952987A\\saves", data_dir) > 0 &&
+        GetFileAttributesW(saves) != INVALID_FILE_ATTRIBUTES)
+        return read_saves(saves);
+    const wchar_t *separator = wcsrchr(runner, L'\\');
+    if (separator && !_wcsicmp(separator + 1, L"bin")) {
+        size_t prefix = (size_t)(separator - runner);
+        if (prefix > 0 && prefix < 900 &&
+            swprintf(saves, 1024, L"%.*ls\\data\\7952987A\\saves", (int)prefix, runner) > 0)
+            return read_saves(saves);
+    }
+    return -1;
 }
 
 static void CALLBACK refresh(PTP_CALLBACK_INSTANCE instance, void *argument, PTP_TIMER timer)
@@ -138,4 +156,5 @@ void profile_stop(void)
         CloseThreadpoolTimer(monitor);
         monitor = NULL;
     }
+    InterlockedExchange(&speakers, -1);
 }

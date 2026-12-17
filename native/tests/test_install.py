@@ -1,3 +1,4 @@
+import ctypes
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -51,10 +52,18 @@ class InstallTest(unittest.TestCase):
     def test_invalid_runner_and_existing_lock(self):
         self.assertIn("VISE", run(self.full, self.plugins, success=False))
         lock = self.runner / ".ViceSubNative.lock"
-        lock.touch()
-        run(self.full, self.runner, success=False)
+        handle = ctypes.windll.kernel32.CreateFileW(str(lock), 0x40000000, 0, None, 2, 0x80, None)
+        self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
+        try:
+            run(self.full, self.runner, success=False)
+            self.assertTrue(lock.exists())
+            self.assertFalse(list(self.plugins.iterdir()))
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
         self.assertTrue(lock.exists())
-        self.assertFalse(list(self.plugins.iterdir()))
+        run(self.full, self.runner)
+        self.assertFalse(lock.exists())
+        self.assertTrue(self.plugin.exists())
 
     def test_corrupted_package_does_not_modify_files(self):
         self.assertIn("校验失败", run(self.damaged, self.runner, success=False))
@@ -74,14 +83,17 @@ class InstallTest(unittest.TestCase):
         self.assertIn("只更新字幕", run(self.full, self.runner, "--status"))
 
     def test_failed_replacement_rolls_back_earlier_writes(self):
+        self.index.parent.mkdir(parents=True, exist_ok=True)
+        self.index.write_bytes(b"VSNAT03\0" + bytes(40) + b"oldindex")
         self.plugin.write_bytes(b"old")
         with self.plugin.open("rb"):
             run(self.full, self.runner, success=False)
         self.assertEqual(self.plugin.read_bytes(), b"old")
-        self.assertFalse(self.index.exists() or self.settings.exists())
+        self.assertEqual(self.index.read_bytes(), b"VSNAT03\0" + bytes(40) + b"oldindex")
+        self.assertFalse(self.settings.exists())
         self.assertFalse(list(self.runner.glob(".ViceSubNative*")))
         run(self.full, self.runner)
-        self.assertTrue(self.index.exists())
+        self.assertEqual(self.index.read_bytes(), self.subtitles[release.INDEX])
 
     def test_backup_tampering_and_path_traversal(self):
         self.plugin.write_bytes(b"old")

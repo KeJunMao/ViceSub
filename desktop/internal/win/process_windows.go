@@ -37,6 +37,25 @@ func Processes() ([]Process, error) {
 	return result, nil
 }
 
+func ProcessAlive(pid uint32) (bool, bool) {
+	if pid == 0 {
+		return false, true
+	}
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		if err == windows.ERROR_ACCESS_DENIED {
+			return false, false
+		}
+		return false, true
+	}
+	defer windows.CloseHandle(handle)
+	var code uint32
+	if err := windows.GetExitCodeProcess(handle, &code); err != nil {
+		return false, false
+	}
+	return code == 259, true
+}
+
 func Find(all []Process, target Process) Process {
 	return find(all, target, func(pid uint32) Area { return Locate(pid, true) })
 }

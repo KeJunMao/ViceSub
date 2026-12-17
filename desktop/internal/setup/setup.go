@@ -111,14 +111,21 @@ func installOne(ctx context.Context, root string, item Item, base string, report
 	}
 	dest := filepath.Join(root, item.ID)
 	backup := dest + fmt.Sprintf(".old-%d", time.Now().UnixNano())
+	hadDest := false
 	if _, err = os.Stat(dest); err == nil {
 		if err = os.Rename(dest, backup); err != nil {
 			return err
 		}
+		hadDest = true
 	}
 	if err = os.Rename(stage, dest); err != nil {
-		os.Rename(backup, dest)
+		if hadDest {
+			os.Rename(backup, dest)
+		}
 		return err
+	}
+	if hadDest {
+		_ = os.RemoveAll(backup)
 	}
 	report(item.Title()+" 已完成", 1)
 	return nil
@@ -203,10 +210,14 @@ type meter struct {
 
 func (meter *meter) Write(buf []byte) (int, error) {
 	meter.received += int64(len(buf))
-	if time.Since(meter.last) > 100*time.Millisecond || meter.received == meter.item.Bytes {
+	if time.Since(meter.last) > 100*time.Millisecond || (meter.item.Bytes > 0 && meter.received == meter.item.Bytes) {
 		meter.last = time.Now()
-		ratio := min(1.0, float64(meter.received)/float64(meter.item.Bytes))
-		meter.report(fmt.Sprintf("正在下载 · %s  %.1f%%", meter.item.Title(), ratio*100), ratio*.47)
+		if meter.item.Bytes <= 0 {
+			meter.report("正在下载 · "+meter.item.Title(), 0)
+		} else {
+			ratio := min(1.0, float64(meter.received)/float64(meter.item.Bytes))
+			meter.report(fmt.Sprintf("正在下载 · %s  %.1f%%", meter.item.Title(), ratio*100), ratio*.47)
+		}
 	}
 	return len(buf), nil
 }

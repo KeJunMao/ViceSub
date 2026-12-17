@@ -22,3 +22,4 @@ NearbyRadio world_nearby_radio(const vise_host_api_v1 *api, uint64_t now, unsign
 bool world_incident(const vise_host_api_v1 *api);
 void world_sample(const vise_host_api_v1 *api, Playback *player, Catalog *catalog, unsigned radius,
                   const Signals *signals, bool incident, Report report, Report diagnostic);
+void world_reset(void);

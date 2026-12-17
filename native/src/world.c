@@ -225,9 +225,10 @@ static void scan_radio_models(const vise_host_api_v1 *api, Point origin, float r
     }
 }
 
+static RadioObjects objects;
+
 NearbyRadio world_nearby_radio(const vise_host_api_v1 *api, uint64_t now, unsigned radius, Report report)
 {
-    static RadioObjects objects;
     NearbyRadio result = {0};
     if (!radius) {
         objects.refresh = 0;
@@ -631,4 +632,14 @@ void world_sample(const vise_host_api_v1 *api, Playback *player, Catalog *catalo
     }
     if (!player->dual)
         player->voices[SECONDARY].end = 0;
+}
+
+void world_reset(void)
+{
+    memset(actors, 0, sizeof actors);
+    memset(speakers, 0, sizeof speakers);
+    count = 0;
+    last_scan = 0;
+    extended_scan = false;
+    objects = (RadioObjects){0};
 }

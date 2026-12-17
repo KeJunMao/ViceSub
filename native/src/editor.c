@@ -64,7 +64,7 @@ bool layout_save(const Layout *layout, const wchar_t *path)
     wchar_t stage[1100];
     if (swprintf(stage, 1100, L"%ls.%lu.tmp", path, GetCurrentProcessId()) < 0)
         return false;
-    if (!CopyFileW(path, stage, TRUE) && GetLastError() != ERROR_FILE_NOT_FOUND)
+    if (!CopyFileW(path, stage, FALSE) && GetLastError() != ERROR_FILE_NOT_FOUND)
         return false;
     for (int group = 0; group < GROUP_COUNT; ++group) {
         const Channel *item = layout->channels + group;

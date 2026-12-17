@@ -45,6 +45,7 @@ type preferences struct {
 	DownloadDir                string
 	Source                     int
 	Background                 bool
+	ExcludeFromCapture         bool
 	Onboarded, Night           bool
 }
 

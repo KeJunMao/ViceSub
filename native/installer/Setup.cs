@@ -17,9 +17,17 @@ namespace ViceSubNative
         readonly Button restore = new Button();
         readonly Button remove = new Button();
         readonly Timer debounce = new Timer { Interval = 300 };
+        sealed class TargetState
+        {
+            public string Status;
+            public string[] Backups;
+            public bool Compatible;
+        }
+
         readonly string last = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                             "ViceSubNative", "runner.txt");
         bool busy;
+        int refreshVersion;
 
         void Place(Control control, string text, int left, int top, int width, int height)
         {
@@ -74,11 +82,12 @@ namespace ViceSubNative
                 if (args.Data.GetDataPresent(DataFormats.FileDrop)) args.Effect = DragDropEffects.Copy;
             };
             DragDrop += delegate(object sender, DragEventArgs args) {
-                folder.Text = ((string[])args.Data.GetData(DataFormats.FileDrop))[0];
+                var dropped = args.Data.GetData(DataFormats.FileDrop) as string[];
+                if (dropped != null && dropped.Length > 0) folder.Text = dropped[0];
             };
             folder.TextChanged += delegate {
                 debounce.Stop();
-                install.Enabled = restore.Enabled = remove.Enabled = false;
+                InvalidateTarget();
                 debounce.Start();
             };
             debounce.Tick += delegate { debounce.Stop(); RefreshTarget(); };
@@ -101,22 +110,42 @@ namespace ViceSubNative
             };
         }
 
-        void RefreshTarget()
+        void InvalidateTarget()
         {
+            ++refreshVersion;
             history.Items.Clear();
-            install.Enabled = restore.Enabled = remove.Enabled = false;
+            history.Enabled = install.Enabled = restore.Enabled = remove.Enabled = false;
+            status.Text = "正在检查目录…";
+        }
+
+        async void RefreshTarget()
+        {
+            InvalidateTarget();
+            var version = refreshVersion;
+            var selection = folder.Text;
             try
             {
-                var target = new Installation(folder.Text);
-                bool compatible;
-                status.Text = target.Status(package, out compatible);
-                history.Items.AddRange(target.Backups());
+                var state = await Task.Run(() => {
+                    var target = new Installation(selection);
+                    bool compatible;
+                    return new TargetState {
+                        Status = target.Status(package, out compatible),
+                        Backups = target.Backups(),
+                        Compatible = compatible
+                    };
+                });
+                if (IsDisposed || version != refreshVersion || busy) return;
+                status.Text = state.Status;
+                history.Items.AddRange(state.Backups);
                 if (history.Items.Count > 0) history.SelectedIndex = 0;
                 restore.Enabled = history.Enabled = history.Items.Count > 0;
-                install.Enabled = compatible;
+                install.Enabled = state.Compatible;
                 remove.Enabled = true;
             }
-            catch (Exception error) { status.Text = error.Message; }
+            catch (Exception error)
+            {
+                if (!IsDisposed && version == refreshVersion && !busy) status.Text = error.Message;
+            }
         }
 
         async void Execute(string action)
@@ -130,6 +159,7 @@ namespace ViceSubNative
                 if (MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                                     MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             }
+            ++refreshVersion;
             busy = true;
             Enabled = false;
             UseWaitCursor = true;
