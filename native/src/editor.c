@@ -7,10 +7,10 @@
 
 const uint32_t palette[] = {0xffffff, 0xffd580, 0xff91bc, 0xd9b1ff, 0x9bbeff, 0x73f2d0};
 const Layout defaults = {.channels = {
-    {50, 81, 32, 100, BILINGUAL, 1, 0xffffff},
-    {19, 15, 27, 100, BILINGUAL, 1, 0xffffff},
-    {52, 8, 28, 100, BILINGUAL, 1, 0xffffff},
-    {82, 49, 34, 100, BILINGUAL, 1, 0xffffff}
+    {50, 95, 27, 100, BILINGUAL, 1, 0xffffff},
+    {6, 15, 27, 100, BILINGUAL, 1, 0xffffff},
+    {52, 4, 28, 100, BILINGUAL, 1, 0xffffff},
+    {87, 49, 27, 100, BILINGUAL, 1, 0xffffff}
 }};
 static const wchar_t *sections[] = {L"Dialogue", L"Dispatch", L"Radio", L"Lyrics"};
 

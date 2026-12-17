@@ -546,16 +546,17 @@ static void editor_test(vise_draw_api_v1 *draw)
     float center = box.left + box.width / 2;
     editor_pointer(&editor, &geometry, center, box.top + 16, true);
     editor_pointer(&editor, &geometry, center - 192, box.top - 92, false);
-    assert(editor.draft.channels[DIALOGUE].horizontal == 40 && editor.draft.channels[DIALOGUE].vertical == 71);
+    assert(editor.draft.channels[DIALOGUE].horizontal == defaults.channels[DIALOGUE].horizontal - 10);
+    assert(editor.draft.channels[DIALOGUE].vertical == defaults.channels[DIALOGUE].vertical - 10);
     editor_key(&editor, 'Z', true);
     assert(!memcmp(&editor.draft, &defaults, sizeof defaults));
     editor_key(&editor, 'Y', true);
-    assert(editor.draft.channels[DIALOGUE].horizontal == 40);
+    assert(editor.draft.channels[DIALOGUE].horizontal == defaults.channels[DIALOGUE].horizontal - 10);
     editor_pointer(&editor, &geometry, box.left, box.top, true);
     editor_pointer(&editor, &geometry, box.left - 80, box.top - 40, true);
-    assert(editor.draft.channels[DIALOGUE].size > 32);
+    assert(editor.draft.channels[DIALOGUE].size > defaults.channels[DIALOGUE].size);
     assert(editor_key(&editor, VK_ESCAPE, false) == KEEP_EDITING);
-    assert(editor.draft.channels[DIALOGUE].size == 32);
+    assert(editor.draft.channels[DIALOGUE].size == defaults.channels[DIALOGUE].size);
     editor_pointer(&editor, &geometry, 0, 0, false);
     Box panel = editor_panel(&editor.view, &geometry);
     int buttons[] = {TAB_LYRICS, SMALLER, LANGUAGE, COLOR_FIRST + 2, OPACITY};
@@ -567,12 +568,14 @@ static void editor_test(vise_draw_api_v1 *draw)
         editor_pointer(&editor, &geometry, horizontal, vertical, false);
     }
     Channel changed = editor.draft.channels[SONG];
-    assert(changed.size == 33 && changed.language == CHINESE && changed.color == palette[2] && changed.opacity == 50);
+    assert(changed.size == defaults.channels[SONG].size - 1);
+    assert(changed.language == CHINESE && changed.color == palette[2] && changed.opacity == 50);
     assert(editor_key(&editor, VK_RETURN, false) == COMMIT_EDIT);
     assert(editor_key(&editor, VK_ESCAPE, false) == DISCARD_EDIT);
     wchar_t path[1024];
     assert(GetFullPathNameW(L"build\\saved.ini", 1024, path, NULL));
     assert(CopyFileW(L"config\\settings.ini", path, FALSE));
+    assert(GetPrivateProfileIntW(L"Subtitles", L"Diagnostics", 2, path) == 0);
     Layout loaded;
     layout_read(&loaded, path);
     assert(!memcmp(&loaded, &defaults, sizeof loaded));
@@ -806,7 +809,6 @@ static void stack_test(vise_draw_api_v1 *draw)
     assert(reordered.occupied[DISPATCH + 1].top < reordered.occupied[DISPATCH + 2].top);
     assert(reordered.occupied[DISPATCH + 2].top < reordered.occupied[DISPATCH].top);
     Scene corner = {.layout = defaults, .show_speakers = true, .animate_dispatch = true};
-    corner.layout.channels[DISPATCHES].horizontal = 6;
     corner.frame = (Frame){.dispatch_ids = {31, 32, 33}};
     corner.frame.lines[DISPATCH] = (Caption){.kind = CENTRAL, .alpha = 0.64f,
         .zh = "各单位注意，东侧路口已经恢复通行。", .original = "All units, the eastern intersection is now clear."};
