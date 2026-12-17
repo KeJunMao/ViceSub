@@ -21,6 +21,8 @@ SETTINGS = "ViceSubNative/settings.ini"
 def compile_binary(sdk, files, output, *, shared=False, testing=False):
     command = [sys.executable, "-m", "ziglang", "cc", "-std=c17", "-Wall", "-Wextra", "-Werror",
                f'-DVSN_VERSION="{VERSION}"', "-I", str(sdk), "-I", "src"]
+    # Avoid requiring CPU extensions such as AVX-512 from the build host.
+    command += ["-mcpu=baseline"]
     command += ["-O0", "-UNDEBUG"] if testing else ["-O2", "-s"]
     if shared:
         command += ["-shared"]
