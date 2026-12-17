@@ -670,7 +670,7 @@ static void tools(const vise_draw_api_v1 *draw, const Geometry *geometry, const 
 void VISE_CALL hud_draw(void *user, const vise_draw_api_v1 *draw)
 {
     (void)user;
-    if (!draw || draw->viewport_width <= 0 || draw->viewport_height <= 0)
+    if (!draw || draw->size < sizeof *draw || draw->viewport_width <= 0 || draw->viewport_height <= 0)
         return;
     AcquireSRWLockShared(&guard);
     Scene scene = current;

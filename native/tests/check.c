@@ -1360,20 +1360,19 @@ static void plugin_test(void)
     vise_plugin_shutdown_fn stop = (vise_plugin_shutdown_fn)(void *)GetProcAddress(plugin, "vise_plugin_shutdown");
     void (*set_bridge_size)(uint32_t) = (void (*)(uint32_t))(void *)GetProcAddress(core, "set_bridge_size");
     assert(init && stop && set_bridge_size);
-    enum { ABI_16_BYTES = 232, ABI_17_BYTES = 240 };
-    _Static_assert(offsetof(vise_host_api_v1, unregister_hook) + sizeof(void *) == ABI_16_BYTES,
-                   "Unexpected VISE ABI 1.6 layout");
-    vise_host_api_v1 api = {.size = ABI_16_BYTES, .abi_major = 1, .abi_minor = 6,
+    vise_host_api_v1 api = {.size = sizeof api, .abi_major = VISE_ABI_MAJOR, .abi_minor = VISE_ABI_MINOR,
         .log = output, .register_tick = on_tick, .register_hud = on_hud, .register_key = on_key,
         .unregister_tick = unregister_callback, .unregister_hud = unregister_callback,
         .unregister_key = unregister_callback, .target_image = image, .register_hook = hook,
         .unregister_hook = unregister_callback, .invoke_native = invoke};
     vise_plugin_info_v1 info = {0};
+    assert(init(NULL, &info) == VISE_ERR_ABI_MISMATCH);
+    assert(init(&api, NULL) == VISE_ERR_ABI_MISMATCH);
     vise_host_api_v1 invalid = api;
     invalid.size--;
     assert(init(&invalid, &info) == VISE_ERR_ABI_MISMATCH);
     invalid = api;
-    invalid.abi_minor = 5;
+    invalid.abi_minor = 7;
     assert(init(&invalid, &info) == VISE_ERR_ABI_MISMATCH);
     invalid = api;
     invalid.abi_major = 2;
@@ -1381,17 +1380,11 @@ static void plugin_test(void)
     invalid = api;
     invalid.unregister_hud = NULL;
     assert(init(&invalid, &info) == VISE_ERR_ABI_MISMATCH);
-    union {
-        vise_host_api_v1 api;
-        uint8_t bytes[ABI_17_BYTES];
-    } extended = {.api = api};
-    extended.api.size = ABI_17_BYTES;
-    extended.api.abi_minor = 7;
     set_bridge_size(200);
-    assert(init(&extended.api, &info) == VISE_ERR_NOT_SUPPORTED);
+    assert(init(&api, &info) == VISE_ERR_NOT_SUPPORTED);
     set_bridge_size(240);
-    assert(init(&extended.api, &info) == VISE_OK);
-    assert(info.abi_major == 1 && info.abi_minor == 6);
+    assert(init(&api, &info) == VISE_OK);
+    assert(info.abi_major == VISE_ABI_MAJOR && info.abi_minor == VISE_ABI_MINOR);
     assert(info.name.len == strlen(info.name.data) && info.author.len == strlen(info.author.data));
     assert(info.version.len == sizeof VSN_VERSION - 1 && !strcmp(info.version.data, VSN_VERSION));
     uint32_t header[] = {0x54414441, 0xff020001, 2, 88, 1, 2, 3, 4};
@@ -1405,6 +1398,15 @@ static void plugin_test(void)
     expect_draws(&draw, 0);
     distance = 12;
     expect_draws(&draw, 1);
+    vise_draw_api_v1 truncated = draw;
+    truncated.size--;
+    begin_frame(1920, 1080);
+    hud(NULL, NULL);
+    hud(NULL, &truncated);
+    end_frame(0, NULL);
+    begin_frame(1920, 1080);
+    hud(NULL, &draw);
+    end_frame(1, NULL);
     distance = 12.1f;
     expect_draws(&draw, 0);
     distance = 2;
@@ -1590,7 +1592,7 @@ static void plugin_test(void)
     puts("Function keys F1-F24 ignored with and without active lyrics");
     radio_on = started = false;
     expect_draws(&draw, 0);
-    stop(&extended.api);
+    stop(&api);
     FreeLibrary(plugin);
     skip_binding = true;
     plugin = LoadLibraryW(L"dist\\ViceSubNative.asi");
@@ -1599,7 +1601,7 @@ static void plugin_test(void)
     stop = (vise_plugin_shutdown_fn)(void *)GetProcAddress(plugin, "vise_plugin_shutdown");
     set_bridge_size(208);
     assert(init && stop && init(&api, &info) == VISE_OK);
-    assert(info.abi_major == 1 && info.abi_minor == 6);
+    assert(info.abi_major == VISE_ABI_MAJOR && info.abi_minor == VISE_ABI_MINOR);
     assert(locate(header, header + 4, 2) == 1);
     assert(locate(header, header + 4, 2) == 1);
     assert(observe(object, 1, 0x55) == 2);

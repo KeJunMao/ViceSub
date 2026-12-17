@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 #define VISE_ABI_MAJOR 1
-#define VISE_ABI_MINOR 6
+#define VISE_ABI_MINOR 8
 
 #if defined(_WIN32)
 #  define VISE_CALL __cdecl
@@ -70,6 +70,21 @@ typedef enum vise_log_level {
     VISE_LOG_ERROR = 4
 } vise_log_level_t;
 
+/* Host log history (ABI 1.7). The host keeps the most recent
+ * VISE_LOG_HISTORY_LINES lines it wrote to its log, each cut to at most
+ * VISE_LOG_HISTORY_LINE_BYTES bytes. */
+#define VISE_LOG_HISTORY_LINES      512u
+#define VISE_LOG_HISTORY_LINE_BYTES 2048u
+
+/* Receives one stored host log line from read_log (ABI 1.7). sequence starts
+ * at 1 and grows by one per line. message is a borrowed UTF-8 view without
+ * the level prefix or line break, valid only for this call. */
+typedef void (VISE_CALL *vise_log_line_fn)(
+    void *user,
+    uint64_t sequence,
+    vise_log_level_t level,
+    vise_str_view_t message);
+
 /* dt_seconds is the time since the previous tick delivered to this callback. */
 typedef void (VISE_CALL *vise_tick_fn)(void *user, double dt_seconds);
 
@@ -111,6 +126,14 @@ enum {
     VISE_TEXT_ALIGN_RIGHT  = 2
 };
 
+/* Weights of the overlay's default typeface for vise_draw_api_v1::draw_text_px
+ * (ABI 1.8). Any other value draws regular. */
+enum {
+    VISE_TEXT_WEIGHT_REGULAR  = 0,
+    VISE_TEXT_WEIGHT_SEMIBOLD = 1,
+    VISE_TEXT_WEIGHT_BOLD     = 2
+};
+
 /* 2D immediate-mode overlay drawing primitives passed to vise_hud_fn (ABI 1.4).
  * Coordinates are in pixels (origin top-left); RGBA channels are 0.0f..1.0f.
  * Borrowed table valid only for the duration of the vise_hud_fn callback. */
@@ -150,6 +173,29 @@ typedef struct vise_draw_api_v1 {
         void *ctx,
         vise_str_view_t text,
         float font_scale,
+        float *out_width,
+        float *out_height);
+
+    /* ABI 1.8: text in the overlay's default typeface at size_px pixels and a
+     * VISE_TEXT_WEIGHT_*, from glyphs rasterised at (or within an eighth of) that
+     * size. A weight is rasterised the first time it is asked for and shows from
+     * the next frame; until then the text is drawn regular. A size that is not
+     * finite and positive draws nothing and measures 0. Present when
+     * size >= offsetof(vise_draw_api_v1, measure_text_px) + sizeof(void *). */
+    void (VISE_CALL *draw_text_px)(
+        void *ctx,
+        float x, float y,
+        vise_str_view_t text,
+        float size_px,
+        int32_t weight,
+        float r, float g, float b, float a,
+        int32_t align);
+
+    void (VISE_CALL *measure_text_px)(
+        void *ctx,
+        vise_str_view_t text,
+        float size_px,
+        int32_t weight,
         float *out_width,
         float *out_height);
 } vise_draw_api_v1;
@@ -490,6 +536,24 @@ typedef struct vise_host_api_v1 {
     vise_status_t (VISE_CALL *unregister_hook)(
         void *ctx,
         vise_handle_t handle);
+
+    /* --- Appended in ABI 1.7 --- */
+
+    /* Read host log lines newer than after_sequence, oldest first ("log_read"
+     * capability). Covers every line the host writes to vise.log, from the
+     * core and from every plugin. fn runs synchronously on the calling thread,
+     * outside host locks; lines it logs arrive on a later call. Pass 0 to read
+     * all stored lines. *out_last_sequence receives the sequence of the last
+     * line delivered, or after_sequence when nothing newer is stored; pass it
+     * back on the next call. A gap between after_sequence and the first line
+     * delivered means older lines left the history before they were read.
+     * Safe from any thread, including init. */
+    vise_status_t (VISE_CALL *read_log)(
+        void *ctx,
+        uint64_t after_sequence,
+        vise_log_line_fn fn,
+        void *user,
+        uint64_t *out_last_sequence);
 } vise_host_api_v1;
 
 typedef struct vise_plugin_info_v1 {
