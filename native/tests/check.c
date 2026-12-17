@@ -855,7 +855,7 @@ static void stack_test(vise_draw_api_v1 *draw)
         .zh = "好啊，我也想去海边。", .original = "Sure, I'd like to see the beach too."};
     Geometry tagged = render_stack(draw, &scene, 2020, 9, "build/speakers.bmp");
     printf("Lyrics visible right margin at 1920x1080: %d px\n", right_gap());
-    assert(right_gap() >= 25 && right_gap() <= 45);
+    assert(right_gap() >= 20 && right_gap() <= 35);
     scene.frame.lines[PRIMARY].speaker = 0;
     Geometry plain = render_stack(draw, &scene, 2030, 9, NULL);
     assert(plain.groups[DIALOGUE].width < tagged.groups[DIALOGUE].width);
@@ -868,11 +868,16 @@ static void stack_test(vise_draw_api_v1 *draw)
     scene.frame = (Frame){0};
     scene.frame.lines[ACTIVE] = (Caption){.kind = MUSIC, .alpha = 1, .zh = "风"};
     Box narrow = render_stack(draw, &scene, 2100, 1, NULL).groups[SONG];
-    assert(narrow.width < 120 && right_gap() >= 25 && right_gap() <= 45);
+    assert(narrow.width < 120 && right_gap() >= 20 && right_gap() <= 35);
     scene.frame.lines[PREVIOUS] = (Caption){.kind = MUSIC, .alpha = 1, .zh = "沿着海岸一路向南"};
     Box wide = render_stack(draw, &scene, 2110, 2, NULL).groups[SONG];
-    assert(wide.width > narrow.width * 2 && right_gap() >= 25 && right_gap() <= 45);
+    assert(wide.width > narrow.width * 2 && right_gap() >= 20 && right_gap() <= 35);
     assert(fabsf(wide.left + wide.width - narrow.left - narrow.width) < 0.01f);
+    scene.layout.channels[SONG].horizontal = 82;
+    scene.layout.channels[SONG].size = 34;
+    render_stack(draw, &scene, 2112, 2, NULL);
+    assert(right_gap() >= 25 && right_gap() <= 45);
+    scene.layout.channels[SONG] = defaults.channels[SONG];
     scene.layout.channels[SONG].horizontal = 50;
     Box centered = render_stack(draw, &scene, 2115, 2, NULL).groups[SONG];
     assert(fabsf(centered.left + centered.width / 2 - 960) < 0.01f);
