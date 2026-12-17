@@ -41,7 +41,8 @@ typedef struct {
 
 typedef struct {
     Recording recording;
-    DispatchSample sample;
+    DispatchSample sample, previous;
+    uint64_t last_seen;
 } DispatchVoice;
 
 typedef struct {
@@ -61,7 +62,7 @@ typedef struct {
     uint32_t position;
     uint64_t now, sampled;
     uint32_t enabled;
-    unsigned delay;
+    unsigned delay, dispatch_hold;
     bool dual;
 } Playback;
 

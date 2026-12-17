@@ -46,13 +46,23 @@ static void select_recording(Recording *recording, Catalog *catalog, uint32_t ad
         catalog_read(catalog, address, recording);
 }
 
+static bool retain_dispatch(const Playback *player, const DispatchVoice *voice)
+{
+    const DispatchSample *previous = &voice->previous;
+    return previous->id && player->now - voice->last_seen < player->dispatch_hold &&
+           !playback_field(player, previous->address, previous->voice);
+}
+
 void playback_dispatch(Playback *player, Catalog *catalog, const DispatchSample *samples, unsigned count)
 {
     bool assigned[DISPATCH_ROWS] = {0};
     for (unsigned slot = 0; slot < DISPATCH_ROWS; ++slot) {
         DispatchVoice *voice = player->dispatch + slot;
+        if (!retain_dispatch(player, voice))
+            voice->previous.id = 0;
         unsigned index = 0;
-        while (index < count && (voice->sample.id != samples[index].id || voice->sample.address != samples[index].address))
+        while (index < count && (voice->recording.address != samples[index].address ||
+               (voice->sample.id != samples[index].id && voice->previous.id != samples[index].id)))
             ++index;
         if (index == count) {
             voice->sample.id = 0;
@@ -64,14 +74,38 @@ void playback_dispatch(Playback *player, Catalog *catalog, const DispatchSample 
     for (unsigned index = 0; index < count; ++index) {
         if (assigned[index])
             continue;
+        DispatchVoice *target = NULL;
         for (unsigned slot = 0; slot < DISPATCH_ROWS; ++slot) {
             DispatchVoice *voice = player->dispatch + slot;
             if (voice->sample.id)
                 continue;
-            select_recording(&voice->recording, catalog, samples[index].address);
-            if (voice->recording.count && voice->recording.kind >= OFFICER && voice->recording.kind <= OFFICER_RADIO)
-                voice->sample = samples[index];
-            break;
+            if (voice->previous.id && playback_same_speech(voice->previous.address, voice->previous.voice,
+                                                           samples[index].address, samples[index].voice)) {
+                target = voice;
+                break;
+            }
+            if (!target || voice->previous.id < target->previous.id)
+                target = voice;
+        }
+        if (!target)
+            continue;
+        target->previous.id = 0;
+        select_recording(&target->recording, catalog, samples[index].address);
+        if (target->recording.count && target->recording.kind >= OFFICER && target->recording.kind <= OFFICER_RADIO)
+            target->sample = samples[index];
+    }
+    if (!player->dispatch_hold)
+        return;
+    for (unsigned slot = 0; slot < DISPATCH_ROWS; ++slot) {
+        DispatchVoice *voice = player->dispatch + slot;
+        if (!voice->sample.id)
+            continue;
+        const Cue *cue = recording_cue(&voice->recording, voice->sample.position);
+        if (cue && voice->sample.position > cue->start) {
+            voice->last_seen = player->now;
+            voice->previous = voice->sample;
+        } else {
+            voice->previous.id = 0;
         }
     }
 }
@@ -165,10 +199,30 @@ Frame playback_frame(const Playback *player, unsigned language)
     }
     for (unsigned slot = 0; slot < DISPATCH_ROWS; ++slot) {
         const DispatchVoice *voice = player->dispatch + slot;
-        if (voice->sample.id && (player->enabled & (1u << voice->recording.kind))) {
-            frame.dispatch_ids[slot] = voice->sample.id;
-            frame.lines[DISPATCH + slot] = caption_at(&voice->recording, voice->sample.position, language);
-            frame.lines[DISPATCH + slot].speaker = voice->sample.speaker;
+        bool held = !voice->sample.id;
+        if ((held && !retain_dispatch(player, voice)) || !(player->enabled & (1u << voice->recording.kind)))
+            continue;
+        const DispatchSample *sample = held ? &voice->previous : &voice->sample;
+        const Cue *cue = recording_cue(&voice->recording, sample->position);
+        if (!cue)
+            continue;
+        frame.dispatch_ids[slot] = sample->id;
+        Caption *line = frame.lines + DISPATCH + slot;
+        *line = text_of(&voice->recording, cue, language);
+        line->speaker = sample->speaker;
+        if (!held && sample->position - cue->start < 70)
+            line->alpha = (sample->position - cue->start) / 70.0f;
+        if (!player->dispatch_hold && cue->end - sample->position < 100) {
+            float fade = (cue->end - sample->position) / 100.0f;
+            if (line->alpha > fade)
+                line->alpha = fade;
+        }
+        if (held) {
+            unsigned age = (unsigned)(player->now - voice->last_seen);
+            unsigned remaining = player->dispatch_hold - age;
+            line->alpha = 0.64f + 0.36f * roll(age);
+            if (remaining < 260)
+                line->alpha *= remaining / 260.0f;
         }
     }
     if (player->track.count && (player->enabled & (1u << player->track.kind))) {

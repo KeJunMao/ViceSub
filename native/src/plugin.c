@@ -386,6 +386,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
     signals.radio_source = UINT32_MAX;
     signals.find_channels = audio_find;
     player.delay = option(L"DelayMs", 0, 0, 3000);
+    player.dispatch_hold = option(L"DispatchHoldMs", 3500, 0, 10000);
     player.dual = option(L"DualVoices", 1, 0, 1);
     const wchar_t *sources[] = {L"Ambient", L"Officers", L"Central", L"Air", L"Air", L"Officers"};
     player.enabled = (1u << MUSIC) | (1u << RADIO);

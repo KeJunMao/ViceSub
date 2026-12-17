@@ -426,7 +426,8 @@ static void dispatch_stack(const vise_draw_api_v1 *draw, Geometry *geometry, Sce
     float span = fminf(width * 0.32f, 660 * unit);
     Box block = {.width = widest, .height = bottom - gap};
     block.left = inside(width * channel->horizontal / 100 - span / 2, span, width);
-    block.top = inside(height * channel->vertical / 100 - boxes[order[0]].height / 2, block.height, height);
+    float anchor = unit * (channel->language == BILINGUAL ? 46 : 29);
+    block.top = inside(height * channel->vertical / 100 - anchor, block.height, height);
     if (!editing && !place(geometry, &block, width * 0.025f))
         return;
     geometry->groups[DISPATCHES] = block;

@@ -54,6 +54,7 @@ static unsigned estimated_lines, cursor_lines, linked_lines, dialogue_changes;
 static void (*begin_frame)(int, int);
 static void (*end_frame)(unsigned, const char *);
 static float (*draw_opacity)(unsigned);
+static int (*draw_left)(unsigned);
 static int (*right_gap)(void);
 
 static void output(void *ctx, vise_log_level_t level, vise_str_view_t message)
@@ -563,6 +564,13 @@ static void expect_draws(vise_draw_api_v1 *draw, unsigned expected)
     end_frame(expected, NULL);
 }
 
+static void expect_held(vise_draw_api_v1 *draw, unsigned other)
+{
+    expect_draws(draw, other + 1);
+    tick(NULL, 3.6);
+    expect_draws(draw, other);
+}
+
 static void speaker_test(vise_draw_api_v1 *draw)
 {
     talking = true;
@@ -637,7 +645,7 @@ static void officer_test(vise_draw_api_v1 *draw)
     expect_draws(draw, 2);
     assert(officer_lanes[PRIMARY] && tags[PRIMARY] == 'B');
     talking = other_talking = false;
-    expect_draws(draw, 0);
+    expect_held(draw, 0);
     primary_details.tag_count = 2;
     talking = true;
     expect_draws(draw, 0);
@@ -724,6 +732,26 @@ static void stack_test(vise_draw_api_v1 *draw)
     Geometry reordered = render_stack(draw, &scene, 600, 9, NULL);
     assert(reordered.occupied[DISPATCH + 1].top < reordered.occupied[DISPATCH + 2].top);
     assert(reordered.occupied[DISPATCH + 2].top < reordered.occupied[DISPATCH].top);
+    Scene corner = {.layout = defaults, .show_speakers = true, .animate_dispatch = true};
+    corner.layout.channels[DISPATCHES].horizontal = 6;
+    corner.frame = (Frame){.dispatch_ids = {31, 32, 33}};
+    corner.frame.lines[DISPATCH] = (Caption){.kind = CENTRAL, .alpha = 0.64f,
+        .zh = "各单位注意，东侧路口已经恢复通行。", .original = "All units, the eastern intersection is now clear."};
+    corner.frame.lines[DISPATCH + 1] = (Caption){.kind = OFFICER, .alpha = 0.64f,
+        .zh = "收到。", .original = "Copy."};
+    corner.frame.lines[DISPATCH + 2] = (Caption){.kind = HELI, .alpha = 1,
+        .zh = "已到达上空。", .original = "We're overhead."};
+    render_stack(draw, &corner, 610, 3, NULL);
+    Geometry mixed = render_stack(draw, &corner, 740, 3, "build/dispatch-corner.bmp");
+    assert(draw_left(0) >= 48 && draw_left(0) < 75);
+    assert(abs(draw_left(0) - draw_left(1)) <= 3 && abs(draw_left(0) - draw_left(2)) <= 3);
+    assert(mixed.occupied[DISPATCH].top < mixed.occupied[DISPATCH + 1].top);
+    assert(mixed.occupied[DISPATCH + 1].top < mixed.occupied[DISPATCH + 2].top);
+    corner.frame.dispatch_ids[0] = 34;
+    render_stack(draw, &corner, 750, 3, NULL);
+    Geometry fourth = render_stack(draw, &corner, 960, 3, NULL);
+    assert(fabsf(fourth.occupied[DISPATCH + 1].top - mixed.occupied[DISPATCH].top) < 0.01f);
+    assert(fourth.occupied[DISPATCH].top > fourth.occupied[DISPATCH + 2].top);
     Editor editor;
     editor_begin(&editor, &defaults, &scene.frame);
     assert(editor.frozen.lines[DISPATCH].alpha && !editor.frozen.lines[DISPATCH + 1].alpha &&
@@ -908,7 +936,7 @@ static void tagged_speech_test(vise_draw_api_v1 *draw, unsigned other)
     char speaker = radio_tag;
     talking = false;
     wave_cursor[1] = UINT32_MAX;
-    expect_draws(draw, other);
+    expect_held(draw, other);
     primary_details = (SpeechDetails){.tags = {0x46fe912e, 0xb6435a42}, .tag_count = 1};
     talking = true;
     assert(bind_speech(sound) == 1);
@@ -934,7 +962,7 @@ static void tagged_speech_test(vise_draw_api_v1 *draw, unsigned other)
     assert(radio_tag == speaker);
     talking = primary_is_officer = false;
     wave_cursor[1] = UINT32_MAX;
-    expect_draws(draw, other);
+    expect_held(draw, other);
     primary_details = saved;
     primary_partial = 0x3e590fc0;
     primary_query = 0;
@@ -950,9 +978,10 @@ static void plugin_test(void)
     begin_frame = (void (*)(int, int))(void *)GetProcAddress(core, "begin_frame");
     end_frame = (void (*)(unsigned, const char *))(void *)GetProcAddress(core, "end_frame");
     draw_opacity = (float (*)(unsigned))(void *)GetProcAddress(core, "draw_opacity");
+    draw_left = (int (*)(unsigned))(void *)GetProcAddress(core, "draw_left");
     right_gap = (int (*)(void))(void *)GetProcAddress(core, "right_gap");
     unsigned (*upload_count)(void) = (unsigned (*)(void))(void *)GetProcAddress(core, "upload_count");
-    assert(begin_frame && end_frame && draw_opacity && right_gap && upload_count);
+    assert(begin_frame && end_frame && draw_opacity && draw_left && right_gap && upload_count);
     vise_plugin_entry_fn init = (vise_plugin_entry_fn)(void *)GetProcAddress(plugin, "vise_plugin_init");
     vise_plugin_shutdown_fn stop = (vise_plugin_shutdown_fn)(void *)GetProcAddress(plugin, "vise_plugin_shutdown");
     void (*set_bridge_size)(uint32_t) = (void (*)(uint32_t))(void *)GetProcAddress(core, "set_bridge_size");
@@ -1102,7 +1131,7 @@ static void plugin_test(void)
     expect_draws(&draw, 1);
     assert(!estimated_lines && cursor_lines == 1);
     wave_cursor[1] = UINT32_MAX;
-    expect_draws(&draw, 0);
+    expect_held(&draw, 0);
     for (unsigned repeat = 0; repeat < 3; ++repeat)
         assert(locate(header, header + 4, 1) == 0);
     assert(observe(object, 0, 0x55) == 2);
@@ -1150,21 +1179,21 @@ static void plugin_test(void)
     other_talking = false;
     wave_objects[37][0x6a] = 1;
     wave_cursor[1] += 9600;
-    expect_draws(&draw, 0);
+    expect_held(&draw, 0);
     prepare_wave(header);
     wave_cursor[1] = 4800;
     expect_draws(&draw, 0);
     wave_cursor[1] = 14400;
     expect_draws(&draw, 1);
     wave_cursor[1] = UINT32_MAX;
-    expect_draws(&draw, 0);
+    expect_held(&draw, 0);
     prepare_wave(header);
     wave_cursor[1] = 4800;
     expect_draws(&draw, 0);
     wave_cursor[1] = 14400;
     expect_draws(&draw, 1);
     audio_memory[37 / 32] = 0;
-    expect_draws(&draw, 0);
+    expect_held(&draw, 0);
     speaker_test(&draw);
     officer_test(&draw);
     tagged_speech_test(&draw, 0);
@@ -1214,7 +1243,7 @@ static void plugin_test(void)
     wave_cursor[1] = 19200;
     expect_draws(&draw, 1);
     wave_cursor[1] = UINT32_MAX;
-    expect_draws(&draw, 0);
+    expect_held(&draw, 0);
     stop(&api);
     FreeLibrary(plugin);
     skip_binding = false;
@@ -1497,6 +1526,60 @@ static void output_gate_test(void)
     puts("Verified virtual channels, interrupted mix and late dispatch output without incident");
 }
 
+static void dispatch_history_test(void)
+{
+    const unsigned slots[] = {0, 3, 1, 6};
+    player.dispatch_hold = 3500;
+    player.now = 10000;
+    for (unsigned index = 0; index < 4; ++index) {
+        DispatchSample sample = {.id = index + 1, .address = catalog.slots[slots[index]].address, .position = 200};
+        playback_dispatch(&player, &catalog, &sample, 1);
+        Frame frame = playback_frame(&player, BILINGUAL);
+        unsigned slot = index % DISPATCH_ROWS;
+        assert(dispatch_count() == 1 && frame.dispatch_ids[slot] == sample.id && frame.lines[DISPATCH + slot].alpha == 1);
+        if (index == 2) {
+            assert(frame.dispatch_ids[0] == 1 && frame.dispatch_ids[1] == 2 && frame.dispatch_ids[2] == 3);
+            assert(frame.lines[DISPATCH].alpha > 0.5f && frame.lines[DISPATCH].alpha < 1);
+            assert(frame.lines[DISPATCH + 1].kind == OFFICER && frame.lines[DISPATCH + 2].kind == HELI);
+        }
+        if (index == 3)
+            assert(frame.dispatch_ids[0] == 4 && frame.dispatch_ids[1] == 2 && frame.dispatch_ids[2] == 3);
+        player.now += 100;
+        playback_dispatch(&player, &catalog, NULL, 0);
+        assert(!dispatch_count() && playback_frame(&player, CHINESE).dispatch_ids[slot] == sample.id);
+        player.now += 900;
+    }
+    player.field_count = 1;
+    player.field_speech[0] = (FieldSpeech){.address = catalog.slots[3].address};
+    playback_dispatch(&player, &catalog, NULL, 0);
+    player.field_count = 0;
+    Frame frame = playback_frame(&player, CHINESE);
+    assert(frame.dispatch_ids[0] == 4 && !frame.dispatch_ids[1] && frame.dispatch_ids[2] == 3);
+    player.now = 16400;
+    frame = playback_frame(&player, CHINESE);
+    assert(!frame.dispatch_ids[2] && frame.lines[DISPATCH].alpha > 0 && frame.lines[DISPATCH].alpha < 0.5f);
+    player.now = 16500;
+    playback_dispatch(&player, &catalog, NULL, 0);
+    frame = playback_frame(&player, CHINESE);
+    for (unsigned slot = 0; slot < DISPATCH_ROWS; ++slot)
+        assert(!frame.dispatch_ids[slot] && !frame.lines[DISPATCH + slot].alpha);
+    DispatchSample sample = {.id = 5, .address = catalog.slots[0].address, .position = 1950};
+    playback_dispatch(&player, &catalog, &sample, 1);
+    assert(playback_frame(&player, CHINESE).lines[DISPATCH].alpha == 1);
+    sample.position = 2000;
+    player.now += 50;
+    playback_dispatch(&player, &catalog, &sample, 1);
+    playback_dispatch(&player, &catalog, NULL, 0);
+    assert(!playback_frame(&player, CHINESE).dispatch_ids[0]);
+    player.dispatch_hold = 0;
+    sample.position = 3950;
+    playback_dispatch(&player, &catalog, &sample, 1);
+    assert(playback_frame(&player, CHINESE).lines[DISPATCH].alpha == 0.5f);
+    playback_dispatch(&player, &catalog, NULL, 0);
+    assert(!playback_frame(&player, CHINESE).dispatch_ids[0]);
+    puts("Verified three successive calls, fourth replacement, field correction and timed expiry");
+}
+
 static enum CursorState read_detached(const Request *request, CursorSample *sample)
 {
     assert(request->stage == BOUND && request->channel == 0 && !sample->position);
@@ -1649,6 +1732,7 @@ static void officer_context_test(void)
     Signals signals = {.find_channels = find_test_channels};
     Request field = {.stage = DATA, .address = catalog.slots[3].address, .stream = 0x16c9de6a, .index = 1};
     player.now = 1000;
+    player.dispatch_hold = 3500;
     signals_receive(&signals, &catalog, field, player.now, NULL);
     field.stage = BOUND;
     signals_receive(&signals, &catalog, field, player.now, NULL);
@@ -1694,9 +1778,13 @@ static void officer_context_test(void)
     player.now += 50;
     signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
     assert(!signals.count && !dispatch_count() && signals.plays == 1);
-    player.field_count = 0;
+    assert(playback_frame(&player, CHINESE).lines[DISPATCH].speaker == 'C');
+    player.field_speech[0].voice = call.voice;
+    playback_dispatch(&player, &catalog, NULL, 0);
+    assert(!playback_frame(&player, CHINESE).lines[DISPATCH].alpha);
+    player.field_count = player.dispatch_hold = 0;
     cursors[0] = cursors[1] = cursor_format = 0;
-    puts("Verified context changes, distinct field and radio voices, mixed output and speaker identity");
+    puts("Verified context changes, distinct field and radio voices, mixed output and retained speaker identity");
 }
 
 static void officer_radio_test(void)
@@ -1872,6 +1960,7 @@ static void playback_test(void)
     incident_timing_test();
     incident_end_test();
     output_gate_test();
+    dispatch_history_test();
     binding_recovery_test();
     officer_channel_test();
     field_identity_test();

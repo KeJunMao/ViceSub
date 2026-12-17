@@ -11,6 +11,7 @@ static uint8_t textures[LIMIT][WIDTH * HEIGHT * 4];
 static uint32_t screen[SCREEN_HEIGHT][SCREEN_WIDTH];
 static unsigned uploads, draws, created, destroyed;
 static float opacities[LIMIT];
+static int left_edges[LIMIT];
 static int rightmost;
 static int screen_width, screen_height;
 static uint32_t bridge_bytes = 240;
@@ -60,6 +61,12 @@ __declspec(dllexport) float draw_opacity(unsigned index)
 __declspec(dllexport) int right_gap(void)
 {
     return screen_width - rightmost - 1;
+}
+
+__declspec(dllexport) int draw_left(unsigned index)
+{
+    assert(index < draws);
+    return left_edges[index];
 }
 
 __declspec(dllexport) unsigned upload_count(void)
@@ -113,6 +120,7 @@ static int draw(void *ctx, uint32_t id, float left, float top, float width, floa
     assert(!ctx && id && id <= created && width > 0 && height > 0 && fabsf(width - 4 * height) < 0.01f);
     assert(red == 1 && green == 1 && blue == 1 && alpha > 0 && alpha <= 1);
     unsigned visible = 0;
+    int leftmost = screen_width;
     for (int row = 0; row < (int)height; ++row) {
         for (int col = 0; col < (int)width; ++col) {
             unsigned source = (unsigned)(row * HEIGHT / height) * WIDTH + (unsigned)(col * WIDTH / width);
@@ -124,6 +132,8 @@ static int draw(void *ctx, uint32_t id, float left, float top, float width, floa
             assert(horizontal >= 0 && horizontal < screen_width && vertical >= 0 && vertical < screen_height);
             if (horizontal > rightmost)
                 rightmost = horizontal;
+            if (horizontal < leftmost)
+                leftmost = horizontal;
             if (screen_width != SCREEN_WIDTH || screen_height != SCREEN_HEIGHT)
                 continue;
             uint8_t *target = (uint8_t *)&screen[vertical][horizontal];
@@ -134,6 +144,7 @@ static int draw(void *ctx, uint32_t id, float left, float top, float width, floa
     }
     assert(visible > 10);
     assert(draws < LIMIT);
+    left_edges[draws] = leftmost;
     opacities[draws++] = alpha;
     return 1;
 }
