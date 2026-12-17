@@ -85,9 +85,15 @@ static bool exists(const vise_host_api_v1 *api, Ped ped)
     return (ped.low || ped.high) && status(api, 0xd1f0e9882bd42914ULL, ped);
 }
 
+static bool radio_on(const vise_host_api_v1 *api, Ped entity)
+{
+    vise_native_ctx_v1 power = {.arg_count = 3, .args = {entity.low, entity.high, 0}};
+    return invoke(api, 0x2d6c7d8a73506b74ULL, &power, 1) && (uint32_t)power.returns[0] == 1;
+}
+
 bool world_radio(const vise_host_api_v1 *api, VehicleRadio *radio)
 {
-    *radio = (VehicleRadio){0};
+    *radio = (VehicleRadio){.equipped = -1};
     Ped player = player_ped(api);
     vise_native_ctx_v1 vehicle = {.arg_count = 3, .args = {player.low, player.high, 0}};
     if (!exists(api, player) || !invoke(api, 0xe5d157829f6b52feULL, &vehicle, 2))
@@ -97,9 +103,12 @@ bool world_radio(const vise_host_api_v1 *api, VehicleRadio *radio)
         return true;
     radio->low = entity.low;
     radio->high = entity.high;
+    vise_native_ctx_v1 equipment = {0};
+    if (invoke(api, 0x0045375eef69681dULL, &equipment, 1) && equipment.returns[0] <= 1)
+        radio->equipped = (int)equipment.returns[0];
+    radio->law = status(api, 0x1a222320871fded3ULL, entity) == 1;
     radio->station = status(api, 0x383462bd52ad0e50ULL, entity);
-    vise_native_ctx_v1 power = {.arg_count = 3, .args = {entity.low, entity.high, 0}};
-    radio->on = invoke(api, 0x2d6c7d8a73506b74ULL, &power, 1) && (uint32_t)power.returns[0] == 1;
+    radio->on = radio_on(api, entity);
     return true;
 }
 
@@ -119,6 +128,165 @@ static bool coordinates(const vise_host_api_v1 *api, Ped ped, Point *point)
         return false;
     memcpy(point, call.returns, sizeof *point);
     return isfinite(point->east) && isfinite(point->north) && isfinite(point->height);
+}
+
+static float distance_between(Point origin, Point point)
+{
+    float east = point.east - origin.east, north = point.north - origin.north, height = point.height - origin.height;
+    return sqrtf(east * east + north * north + height * height);
+}
+
+enum { OBJECT_LIMIT = 256, RADIO_RESCAN_MS = 400 };
+
+typedef struct {
+    Ped items[OBJECT_LIMIT];
+    unsigned count, scanned;
+    uint64_t refresh;
+    bool enumerated;
+} RadioObjects;
+
+static void consider_object(const vise_host_api_v1 *api, RadioObjects *objects, Ped entity, bool known_model)
+{
+    if (!exists(api, entity) || !status(api, 0x5c8a0210f5d85ab9ULL, entity))
+        return;
+    ++objects->scanned;
+    if (!known_model && !radio_on(api, entity))
+        return;
+    for (unsigned index = 0; index < objects->count; ++index)
+        if (same(entity, objects->items[index]))
+            return;
+    if (objects->count < OBJECT_LIMIT)
+        objects->items[objects->count++] = entity;
+}
+
+static uint32_t create_set(const vise_host_api_v1 *api)
+{
+    vise_native_ctx_v1 thread = {0}, create = {.arg_count = 1};
+    if (!invoke(api, 0x9410969faaada3cbULL, &thread, 1) || !(uint32_t)thread.returns[0] ||
+        !invoke(api, 0xccdff9a55e50e9f7ULL, &create, 1))
+        return 0;
+    uint32_t set = (uint32_t)create.returns[0];
+    return set != UINT32_MAX ? set : 0;
+}
+
+static void destroy_set(const vise_host_api_v1 *api, uint32_t set)
+{
+    vise_native_ctx_v1 destroy = {.arg_count = 1, .args = {set}};
+    invoke(api, 0xefab646d8ed43960ULL, &destroy, 0);
+}
+
+static Ped indexed_entity(const vise_host_api_v1 *api, uint32_t set, unsigned index, uint64_t convert)
+{
+    vise_native_ctx_v1 item = {.arg_count = 2, .args = {index, set}};
+    if (!invoke(api, 0xf05489edd8a5d1d3ULL, &item, 1) || !(uint32_t)item.returns[0])
+        return (Ped){0};
+    vise_native_ctx_v1 entity = {.arg_count = 1, .args = {item.returns[0]}};
+    if (!invoke(api, convert, &entity, 2))
+        return (Ped){0};
+    return (Ped){entity.returns[0], entity.returns[1]};
+}
+
+static void scan_objects(const vise_host_api_v1 *api, Point origin, float range, RadioObjects *objects)
+{
+    uint32_t set = create_set(api);
+    if (!set)
+        return;
+    vise_native_ctx_v1 query = {.arg_count = 5, .args = {0, 0, 0, set, 3}};
+    memcpy(query.args, &origin, sizeof origin);
+    memcpy(query.args + 2, &range, sizeof range);
+    if (invoke(api, 0xf9ace1e1a64a83b4ULL, &query, 1) && query.returns[0] <= OBJECT_LIMIT) {
+        objects->enumerated = true;
+        for (unsigned index = 0; index < query.returns[0]; ++index)
+            consider_object(api, objects, indexed_entity(api, set, index, 0xafe31a23e7fecc6dULL), false);
+    }
+    destroy_set(api, set);
+}
+
+static void scan_radio_models(const vise_host_api_v1 *api, Point origin, float range, RadioObjects *objects)
+{
+    static const uint64_t models[] = {
+        0xcfb4ad68c80e22a4ULL, 0xfa161dcb900a9258ULL, 0xd6e689d51ef2aa32ULL, 0x60ee0ff67cf9dd75ULL,
+        0x36f08028cfc3ce3dULL, 0x0bc2d03b8f26694cULL, 0x4f0fc6dfc279b037ULL, 0xff912a346f0a3213ULL,
+        0x876e8ac60686c9bcULL, 0x86e910adb8fec0f3ULL, 0x3496397400f0a2ecULL, 0xc6bd7f71eabb3f0aULL,
+        0x539ec21fe051a59eULL, 0xddaf178a733b16b6ULL
+    };
+    for (unsigned index = 0; index < sizeof models / sizeof *models; ++index) {
+        vise_native_ctx_v1 query = {.arg_count = 6, .args = {0, 0, 0, models[index], 0, 0}};
+        memcpy(query.args, &origin, sizeof origin);
+        memcpy(query.args + 2, &range, sizeof range);
+        if (!invoke(api, 0xb6c9bc961ebc05ddULL, &query, 2))
+            continue;
+        Ped entity = {query.returns[0], query.returns[1]};
+        vise_native_ctx_v1 model = {.arg_count = 2, .args = {entity.low, entity.high}};
+        if (exists(api, entity) && invoke(api, 0x6def2c9a2589560cULL, &model, 1) && model.returns[0] == models[index])
+            consider_object(api, objects, entity, true);
+    }
+}
+
+NearbyRadio world_nearby_radio(const vise_host_api_v1 *api, uint64_t now, unsigned radius, Report report)
+{
+    static RadioObjects objects;
+    NearbyRadio result = {0};
+    if (!radius) {
+        objects.refresh = 0;
+        objects.count = 0;
+        return result;
+    }
+    Ped player = player_ped(api);
+    Point origin;
+    if (!exists(api, player) || !coordinates(api, player, &origin)) {
+        objects.refresh = 0;
+        return result;
+    }
+    bool rescan = now >= objects.refresh;
+    if (rescan) {
+        objects = (RadioObjects){.refresh = now + RADIO_RESCAN_MS};
+        scan_objects(api, origin, radius + 3.0f, &objects);
+        if (!objects.count)
+            scan_radio_models(api, origin, radius + 3.0f, &objects);
+    }
+    result.scanned = objects.scanned;
+    result.enumerated = objects.enumerated;
+    for (unsigned index = 0; index < objects.count; ++index) {
+        Ped entity = objects.items[index];
+        Point point;
+        if (!exists(api, entity) || !coordinates(api, entity, &point))
+            continue;
+        float distance = distance_between(origin, point);
+        bool on = radio_on(api, entity);
+        uint32_t station = status(api, 0x383462bd52ad0e50ULL, entity);
+        uint32_t tuned = !station || report ? status(api, 0x54a9d57abe784094ULL, entity) : 0;
+        uint64_t hash = 0;
+        float loudness = 0;
+        if (report) {
+            vise_native_ctx_v1 model = {.arg_count = 2, .args = {entity.low, entity.high}};
+            if (invoke(api, 0x6def2c9a2589560cULL, &model, 1))
+                hash = model.returns[0];
+            uint32_t bits = status(api, 0x93d7d93c96518e53ULL, entity);
+            memcpy(&loudness, &bits, sizeof loudness);
+            if (rescan)
+                report("receiver t=%llu model=%016llx meters=%.2f power=%u station=%08x tuned=%08x volume=%.3f",
+                       now, hash, distance, (unsigned)on, station, tuned, loudness);
+        }
+        if (!on || !isfinite(distance))
+            continue;
+        ++result.powered;
+        uint32_t current = station ? station : tuned;
+        bool usable = distance <= radius && current && current != 0x077e9145 && current != UINT32_MAX;
+        if (result.selected && !usable)
+            continue;
+        if (usable == result.selected && (result.low || result.high) && distance >= result.distance)
+            continue;
+        result.low = entity.low;
+        result.high = entity.high;
+        result.distance = distance;
+        result.model = hash;
+        result.tuned = tuned;
+        result.station = current;
+        result.loudness = loudness;
+        result.selected = usable;
+    }
+    return result;
 }
 
 static unsigned nearby(const vise_host_api_v1 *api, Ped player, Ped *peds)
@@ -171,8 +339,7 @@ static bool sample(const vise_host_api_v1 *api, Actor *actor, Point origin, Cata
         actor->unresolved = false;
         return false;
     }
-    float east = point.east - origin.east, north = point.north - origin.north, height = point.height - origin.height;
-    actor->distance = sqrtf(east * east + north * north + height * height);
+    actor->distance = distance_between(origin, point);
     bool in_range = actor->distance <= radius;
     vise_native_ctx_v1 call = {.size = sizeof call, .arg_count = 2, .args = {ped.low, ped.high}};
     Speech speech;

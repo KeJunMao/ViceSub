@@ -23,6 +23,16 @@ static float distance = 20, other_distance = 5, position, duration;
 static uint32_t station, track, wanted, vehicle, entity_station;
 static bool talking = true, other_talking, wrong_voice, radio_on, started, retuning, failed_time;
 static bool third_talking, primary_is_officer;
+static bool law_vehicle, no_receiver, equipment_unavailable;
+typedef struct {
+    uint32_t station, tuned;
+    float distance;
+    bool powered;
+} TestReceiver;
+static TestReceiver receivers[3];
+static bool script_thread, object_query_fails, test_models;
+static unsigned open_sets, destroyed_sets, volume_queries;
+static uint32_t requested_station;
 static char radio_tag;
 static unsigned officer_calls;
 static uint32_t primary_take = 1, other_take = 2;
@@ -157,8 +167,11 @@ static vise_status_t invoke(void *ctx, uint64_t hash, vise_native_ctx_v1 *call)
     static uint64_t nearby[] = {0, 0, 3, 0, 0, 21, 22, 23, 24, 25, 26};
     assert(!ctx && call->size == sizeof *call);
     call->return_count = 1;
-    if (call->arg_count >= 2)
+    if (call->arg_count >= 2 && hash != 0xf9ace1e1a64a83b4ULL && hash != 0xf05489edd8a5d1d3ULL &&
+        hash != 0xb6c9bc961ebc05ddULL)
         assert(call->args[0] + 1 == call->args[1]);
+    TestReceiver *receiver = call->arg_count >= 2 && call->args[0] >= 61 && call->args[0] <= 63
+        ? receivers + (call->args[0] - 61) : NULL;
     switch (hash) {
     case 0x6471f11ff69d8a77ULL:
         call->return_count = 2;
@@ -170,6 +183,64 @@ static vise_status_t invoke(void *ctx, uint64_t hash, vise_native_ctx_v1 *call)
         *(uintptr_t *)call->args[2] = (uintptr_t)nearby;
         call->return_count = 0;
         break;
+    case 0x9410969faaada3cbULL:
+        call->returns[0] = script_thread;
+        break;
+    case 0xccdff9a55e50e9f7ULL:
+        assert(!open_sets && script_thread && call->arg_count == 1 && !call->args[0]);
+        ++open_sets;
+        call->returns[0] = 91;
+        break;
+    case 0xf9ace1e1a64a83b4ULL:
+        assert(open_sets && call->arg_count == 5 && call->args[3] == 91 && call->args[4] == 3);
+        if (object_query_fails)
+            return VISE_ERR_UNAVAILABLE;
+        call->returns[0] = 3;
+        break;
+    case 0xf05489edd8a5d1d3ULL:
+        assert(open_sets && call->arg_count == 2 && call->args[1] == 91 && call->args[0] < 3);
+        call->returns[0] = call->args[0] + 101;
+        break;
+    case 0xafe31a23e7fecc6dULL:
+        assert(open_sets && call->arg_count == 1 && call->args[0] >= 101 && call->args[0] <= 103);
+        call->return_count = 2;
+        call->returns[0] = call->args[0] - 40;
+        call->returns[1] = call->returns[0] + 1;
+        break;
+    case 0xefab646d8ed43960ULL:
+        assert(open_sets && call->arg_count == 1 && call->args[0] == 91);
+        --open_sets;
+        ++destroyed_sets;
+        call->return_count = 0;
+        break;
+    case 0xb6c9bc961ebc05ddULL: {
+        assert(call->arg_count == 6 && !call->args[4] && !call->args[5]);
+        float range;
+        memcpy(&range, call->args + 2, sizeof range);
+        assert(range == 15.0f);
+        call->return_count = 2;
+        if (test_models && call->args[3] == 0xcfb4ad68c80e22a4ULL) {
+            call->returns[0] = 61;
+            call->returns[1] = 62;
+        }
+        break;
+    }
+    case 0x5c8a0210f5d85ab9ULL:
+        call->returns[0] = receiver != NULL;
+        break;
+    case 0x6def2c9a2589560cULL:
+        assert(receiver);
+        call->returns[0] = 0xcfb4ad68c80e22a4ULL;
+        break;
+    case 0x54a9d57abe784094ULL:
+        assert(receiver);
+        call->returns[0] = receiver->tuned;
+        break;
+    case 0x93d7d93c96518e53ULL:
+        assert(receiver);
+        ++volume_queries;
+        call->returns[0] = 0x3f800000;
+        break;
     case 0xd1f0e9882bd42914ULL:
     case 0xd225b15a307e896eULL:
         call->returns[0] = 1;
@@ -177,6 +248,8 @@ static vise_status_t invoke(void *ctx, uint64_t hash, vise_native_ctx_v1 *call)
     case 0x6c660bb25792a0f9ULL:
         assert(call->arg_count == 3 && call->args[2] == 1);
         call->return_count = 2;
+        if (receiver)
+            memcpy((uint8_t *)call->returns + 8, &receiver->distance, sizeof receiver->distance);
         if (call->args[0] == 21)
             memcpy((uint8_t *)call->returns + 8, &distance, sizeof distance);
         if (call->args[0] == 23)
@@ -206,12 +279,22 @@ static vise_status_t invoke(void *ctx, uint64_t hash, vise_native_ctx_v1 *call)
         call->returns[1] = vehicle ? vehicle + 1 : 0;
         break;
     case 0x383462bd52ad0e50ULL:
-        assert(vehicle && call->arg_count == 2 && call->args[0] == vehicle);
-        call->returns[0] = entity_station;
+        assert(call->arg_count == 2 && (receiver || (vehicle && call->args[0] == vehicle)));
+        call->returns[0] = receiver ? receiver->station : entity_station;
+        break;
+    case 0x0045375eef69681dULL:
+        assert(!call->arg_count && vehicle);
+        if (equipment_unavailable)
+            return VISE_ERR_UNAVAILABLE;
+        call->returns[0] = !no_receiver;
+        break;
+    case 0x1a222320871fded3ULL:
+        assert(call->arg_count == 2 && vehicle && call->args[0] == vehicle);
+        call->returns[0] = law_vehicle;
         break;
     case 0x2d6c7d8a73506b74ULL:
-        assert(vehicle && call->arg_count == 3 && call->args[0] == vehicle && !call->args[2]);
-        call->returns[0] = radio_on;
+        assert(call->arg_count == 3 && !call->args[2] && (receiver || (vehicle && call->args[0] == vehicle)));
+        call->returns[0] = receiver ? receiver->powered : radio_on;
         break;
     case 0x53342055dcf38688ULL:
         assert(call->arg_count == 1 && !call->args[0]);
@@ -224,6 +307,7 @@ static vise_status_t invoke(void *ctx, uint64_t hash, vise_native_ctx_v1 *call)
         call->returns[0] = station;
         break;
     case 0x82c12348be8ef532ULL:
+        requested_station = (uint32_t)call->args[0];
         call->returns[0] = track;
         break;
     case 0x9f04fc8ddb7dc4caULL:
@@ -614,6 +698,84 @@ static void stack_test(vise_draw_api_v1 *draw)
     hud_close();
 }
 
+static void receiver_test(vise_draw_api_v1 *draw)
+{
+    script_thread = true;
+    receivers[0] = (TestReceiver){.station = 777, .distance = 12, .powered = true};
+    receivers[1] = (TestReceiver){.tuned = 779, .distance = 5, .powered = true};
+    receivers[2] = (TestReceiver){.station = 880, .distance = 1};
+    station = vehicle = 0;
+    track = 123;
+    position = 3.5f;
+    tick(NULL, 0.5);
+    assert(requested_station == 779 && !open_sets && destroyed_sets);
+    expect_draws(draw, 0);
+    position += 0.1f;
+    expect_draws(draw, 3);
+    receivers[1].powered = false;
+    expect_draws(draw, 0);
+    assert(requested_station == 777);
+    position += 0.1f;
+    expect_draws(draw, 3);
+    receivers[0].distance = 12.01f;
+    position += 0.1f;
+    expect_draws(draw, 0);
+    receivers[0].distance = 2;
+    receivers[0].station = 0x077e9145;
+    receivers[0].tuned = 779;
+    expect_draws(draw, 0);
+    receivers[0].station = receivers[0].tuned = 0;
+    expect_draws(draw, 0);
+    receivers[0].station = 777;
+    object_query_fails = test_models = true;
+    unsigned before = destroyed_sets;
+    tick(NULL, 0.5);
+    assert(!open_sets && destroyed_sets == before + 1);
+    position += 0.1f;
+    expect_draws(draw, 3);
+    tick(NULL, 0.5);
+    expect_draws(draw, 0);
+    position += 0.1f;
+    expect_draws(draw, 3);
+    failed_time = true;
+    expect_draws(draw, 0);
+    failed_time = false;
+    object_query_fails = script_thread = false;
+    vehicle = 31;
+    station = entity_station = 888;
+    started = true;
+    radio_on = false;
+    position += 0.1f;
+    expect_draws(draw, 0);
+    radio_on = true;
+    expect_draws(draw, 3);
+    assert(requested_station == 888);
+    no_receiver = true;
+    position += 0.1f;
+    expect_draws(draw, 0);
+    law_vehicle = true;
+    no_receiver = false;
+    position += 0.1f;
+    expect_draws(draw, 0);
+    equipment_unavailable = true;
+    expect_draws(draw, 0);
+    law_vehicle = false;
+    expect_draws(draw, 3);
+    equipment_unavailable = false;
+    vehicle = 0;
+    expect_draws(draw, 0);
+    position += 0.1f;
+    expect_draws(draw, 3);
+    assert(requested_station == 777);
+    receivers[0].powered = false;
+    expect_draws(draw, 0);
+    test_models = false;
+    station = track = 0;
+    expect_draws(draw, 0);
+    assert(!volume_queries);
+    puts("Verified closest powered radio, tuned station, distance, stale clock, car priority and cleanup");
+}
+
 static void plugin_test(void)
 {
     HMODULE core = LoadLibraryW(L"build\\vise_core.dll");
@@ -743,6 +905,7 @@ static void plugin_test(void)
     expect_draws(&draw, 1);
     station = track = 0;
     expect_draws(&draw, 0);
+    receiver_test(&draw);
     wanted = 2;
     assert(locate(header, header + 4, 1) == 0);
     assert(locate(header, header + 4, 1) == 0);
