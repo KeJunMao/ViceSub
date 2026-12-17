@@ -1,6 +1,6 @@
 # 安装 ViceSub Native
 
-适用于 Windows 11 x64、GTA VI `1.0.2.1` 离线单机和 VISE `0.5.2` 及以上版本。以下步骤适用于 `0.3.2` 起的单文件安装器。下载的是 `0.3.1` ZIP 时请看[对应版本的安装说明](https://github.com/KeJunMao/ViceSub/blob/native-v0.3.1/native/docs/install.md)。
+适用于 Windows 11 x64、GTA VI `1.0.2.1` 离线单机和 VISE `0.7.1`。以下步骤适用于 `0.3.2` 起的单文件安装器。下载的是 `0.3.1` ZIP 时请看[对应版本的安装说明](https://github.com/KeJunMao/ViceSub/blob/native-v0.3.1/native/docs/install.md)。
 
 **[打开原生版发布页](https://github.com/KeJunMao/ViceSub/releases?q=Native)**，查看最近一条发布说明。每次只需下载表中一个 EXE。GitHub 的 **Latest** 留给桌面版，**Source code** 供开发者使用。
 
@@ -14,9 +14,9 @@
 
 ## 安装 VISE
 
-已安装符合要求的 VISE 且启动器目录中已有 `vise_core.dll` 和 `plugins` 时可跳过本节。升级 VISE 前请退出游戏并备份现有配置和插件。单独升级 VISE 无需重新下载字幕。
+已安装 VISE `0.7.1` 且启动器目录中已有 `vise_core.dll` 和 `plugins` 时可跳过本节。升级 VISE 前请退出游戏并备份现有配置和插件。单独升级 VISE 无需重新下载字幕。
 
-1. 在 [VISE 发布页](https://github.com/letilav0/VISE/releases) 选择支持当前游戏版本的正式版，下载 `VISE-Runner-Bundle-*-windows-x64.zip`。文件名中的 `*` 代表版本号。
+1. 在 [VISE 0.7.1 发布页](https://github.com/letilav0/VISE/releases/tag/v0.7.1) 下载 `VISE-Runner-Bundle-0.7.1-windows-x64.zip`。
 2. 完整解压，双击 `Install-VISE.cmd`，输入 `1` 选择 **Install / Update VISE**。
 3. 选择日常启动游戏的目录。列表里没有时输入 `B`，选择含有 `vodka.exe` 的文件夹。
 4. 确认目录下出现 `vise_core.dll`、`profiles` 和 `plugins`。若曾安装占用相同音频接口的调试插件，请先将它们移出 `plugins`。
@@ -80,7 +80,7 @@ $line -and ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -eq ($line 
 
 | 情况 | 处理方法 |
 | --- | --- |
-| 找不到启动器或 VISE | 选择含 `vise_core.dll` 和 `plugins` 的启动器目录。不要选 `plugins` 本身。 |
+| 找不到启动器或 VISE | 安装 VISE `0.7.1` 后选择含 `vise_core.dll` 和 `plugins` 的启动器目录。不要选 `plugins` 本身。 |
 | 提示占用或无法写入 | 退出游戏、启动器和其他安装窗口。确认该目录允许当前用户写入，并为暂存和备份留出空间。 |
 | 没有模组记录 | 在启动器目录的 `vise.log` 中搜索 `[ViceSubNative] ready version=`。检查 VISE 和插件位置，确认没有多套一层目录。 |
 | `Cannot open plugins/ViceSubNative/catalog.vsc` | 用字幕包修复，仍失败时核对游戏版本并使用完整包。 |

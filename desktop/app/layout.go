@@ -132,7 +132,7 @@ func (view view) preferences(cx *core.Scope) core.Node {
 			view.settingRow(lucide.Database(), "字幕资源", view.resourceStatus, view.settingLink("管理资源", view.goTo(resources)))),
 		view.updateCard(cx),
 		view.settingGroup(view.settingRow(lucide.Gamepad2(), "ViceSub Native", func() string {
-			return "游戏内字幕模组 · GTA VI 1.0.2.1 与 VISE 0.5.2 及以上"
+			return "游戏内字幕模组 · GTA VI 1.0.2.1 与 VISE 0.7.1"
 		}, view.settingLink("了解原生版", view.openNative)), nil),
 		row(guide, view.link("闪退与反馈", lucide.MessageCircle(), view.goTo(diagnostics)), gap(),
 			view.link("GitHub", lucide.ExternalLink(), view.openReleases)))
@@ -221,7 +221,7 @@ func (studio *studio) showNativeIntro() bool {
 func (studio *studio) nativeBanner() core.Node {
 	card := row(icon(lucide.Gamepad2(), 22, studio.accent),
 		flexible(strong("ViceSub Native 现已推出", 14, studio.ink),
-			text("需 GTA VI 1.0.2.1 和 VISE 0.5.2 及以上版本。首次安装请选择含字幕的完整包。", 12, studio.muted)),
+			text("需 GTA VI 1.0.2.1 和 VISE 0.7.1。首次安装请选择含字幕的完整包。", 12, studio.muted)),
 		studio.link("继续使用桌面版", nil, func() { studio.nativeIntro.Set(false) }),
 		studio.primary("了解原生版", studio.openNative))
 	card.Style.Padding, card.Style.Background, card.Style.CornerRadius = core.Symmetric(8, 16), studio.active, 14

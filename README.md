@@ -4,7 +4,7 @@
 
 | Windows x64 | 适用场景 | 下载与安装 |
 | --- | --- | --- |
-| **ViceSub Native 原生版** | 适用于 GTA VI `1.0.2.1` 离线单机，需要 VISE `0.5.2` 及以上版本。在游戏内读取播放进度并显示字幕。 | [原生版下载](https://github.com/KeJunMao/ViceSub/releases?q=Native) · [安装教程](native/docs/install.md) |
+| **ViceSub Native 原生版** | 适用于 GTA VI `1.0.2.1` 离线单机，需要 VISE `0.7.1`。在游戏内读取播放进度并显示字幕。 | [原生版下载](https://github.com/KeJunMao/ViceSub/releases?q=Native) · [安装教程](native/docs/install.md) |
 | **ViceSub Desktop 桌面版** | 不方便安装模组或游戏版本不同。通过 Windows 进程音频匹配字幕，无需修改游戏文件。 | [下载桌面版 EXE](https://github.com/KeJunMao/ViceSub/releases/download/v0.2.17/vicesub-0.2.17-windows-x64-setup.exe) · [使用指南](desktop/README.md) |
 
 原生版从 `0.3.2` 起使用独立的预编译字幕。打开原生版发布说明，根据需要**只下载一个 EXE**。桌面版继续在应用内管理自己的字幕资源。

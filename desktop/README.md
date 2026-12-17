@@ -4,7 +4,7 @@
 
 **[下载 Windows x64 安装包](https://github.com/KeJunMao/ViceSub/releases/download/v0.2.17/vicesub-0.2.17-windows-x64-setup.exe)** · [反馈问题](https://github.com/KeJunMao/ViceSub/issues) · [从源码构建](CONTRIBUTING.md) · [GPLv3](../LICENSE)
 
-使用 GTA VI `1.0.2.1` 和 VISE `0.5.2` 及以上版本的玩家也可选择[游戏内原生版](../native/README.md)。升级后的主界面会提示一次，之后仍可在「设置」中找到原生版入口。桌面版继续独立更新。
+使用 GTA VI `1.0.2.1` 和 VISE `0.7.1` 的玩家也可选择[游戏内原生版](../native/README.md)。升级后的主界面会提示一次，之后仍可在「设置」中找到原生版入口。桌面版继续独立更新。
 
 ## 快速开始
 

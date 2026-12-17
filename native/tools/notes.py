@@ -26,7 +26,7 @@ def render(project, tag, changes, metadata, program_version):
         url = f"{base}/{source}"
         name = f"ViceSubNative-{kind}-{version}.exe"
         rows.append(f"| {label} | [{name}]({url}/{name}) | [SHA-256]({url}/SHA256SUMS.txt) |")
-    return f"""程序 **{program_version}** · 字幕 **{subtitle_version}** · GTA VI 1.0.2.1 离线单机 · VISE 0.5.2 及以上
+    return f"""程序 **{program_version}** · 字幕 **{subtitle_version}** · GTA VI 1.0.2.1 离线单机 · VISE 0.7.1
 
 {tip}
 
