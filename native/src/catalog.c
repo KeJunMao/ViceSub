@@ -142,12 +142,17 @@ const Entry *catalog_speech(const Catalog *catalog, uint32_t voice, uint32_t str
     return slot && slot->address != UINT32_MAX ? slot : NULL;
 }
 
+bool catalog_is_stem(const uint32_t *header)
+{
+    return header && header[0] == 0x54414441 && header[1] == 0xff250001 && header[2] == 2 &&
+           (header[3] == 64 || header[3] == 72) && header[11] >> 24 == 0x48 && header[13] >> 24 == 0x55;
+}
+
 uint32_t catalog_stem(const Catalog *catalog, const uint32_t *header)
 {
-    if (!header || header[0] != 0x54414441 || header[1] != 0xff250001 || header[2] != 2 ||
-        (header[3] != 64 && header[3] != 72) || header[11] >> 24 != 0x48 || header[13] >> 24 != 0x55)
+    if (!catalog_is_stem(header))
         return UINT32_MAX;
-    uint32_t stream = header[9] & 0x1fffffff, signature = header[5] ^ header[7] ^ header[12] ^ header[13];
+    uint32_t stream = header[9] & STREAM_MASK, signature = header[5] ^ header[7] ^ header[12] ^ header[13];
     unsigned low = 0, high = catalog->program_count;
     while (low < high) {
         unsigned mid = (low + high) / 2;
@@ -170,8 +175,10 @@ uint32_t catalog_stem(const Catalog *catalog, const uint32_t *header)
     return address;
 }
 
-const Program *catalog_program(const Catalog *catalog, uint32_t station, uint32_t duration, uint32_t source)
+const Program *catalog_resolve(const Catalog *catalog, uint32_t station, uint32_t duration, uint32_t source,
+                               enum ProgramMatch *match)
 {
+    *match = NO_DURATION;
     if (!station || !duration)
         return NULL;
     const Program *result = NULL;
@@ -184,19 +191,36 @@ const Program *catalog_program(const Catalog *catalog, uint32_t station, uint32_
         if (delta > 2)
             continue;
         ++durations;
-        if (item->station && item->station != station)
+        if (item->station && item->station != station) {
+            if (*match == NO_DURATION)
+                *match = OTHER_STATION;
             continue;
-        if (item->address == source && source != UINT32_MAX)
+        }
+        if (item->address == source && source != UINT32_MAX) {
+            *match = PROGRAM_OK;
             return item;
-        if (item->mode == SPEECH || (!item->station && item->mode != PODCAST))
+        }
+        if (item->mode == SPEECH || (!item->station && item->mode != PODCAST)) {
+            *match = NEED_SOURCE;
             continue;
+        }
         if (result)
             ambiguous = true;
         result = item;
     }
-    if (result && result->mode == PODCAST && (known_station || durations != 1))
+    if (result && result->mode == PODCAST && (known_station || durations != 1)) {
+        *match = REJECT_PODCAST;
         return NULL;
+    }
+    if (result)
+        *match = ambiguous ? MANY_PROGRAMS : PROGRAM_OK;
     return ambiguous ? NULL : result;
+}
+
+const Program *catalog_program(const Catalog *catalog, uint32_t station, uint32_t duration, uint32_t source)
+{
+    enum ProgramMatch match;
+    return catalog_resolve(catalog, station, duration, source, &match);
 }
 
 bool catalog_read(Catalog *catalog, uint32_t address, Recording *recording)

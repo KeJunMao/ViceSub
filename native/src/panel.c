@@ -85,6 +85,33 @@ void panel_render(HDC context, HFONT normal, HFONT strong, const EditorView *vie
     RestoreDC(context, saved);
 }
 
+void panel_trace(HDC context, HFONT normal, HFONT strong, const TraceView *view)
+{
+    static const wchar_t *const labels[] = {L"", L"声源", L"匹配", L"节目流", L"警情", L"无线电", L"最近音频", L""};
+    int saved = SaveDC(context);
+    SelectObject(context, GetStockObject(DC_BRUSH));
+    SelectObject(context, GetStockObject(NULL_PEN));
+    fill(context, (Box){0, 0, TRACE_WIDTH, TRACE_HEIGHT}, dark, 14);
+    fill(context, (Box){16, 40, TRACE_WIDTH - 32, 1}, RGB(68, 72, 85), 0);
+    fill(context, (Box){16, 218, TRACE_WIDTH - 32, 1}, RGB(68, 72, 85), 0);
+    COLORREF highlight = view->warning ? accent : RGB(125, 234, 207);
+    fill(context, (Box){18, 16, 10, 10}, highlight, 5);
+    for (unsigned row = 0; row < TRACE_ROWS; ++row) {
+        int top = row == 0 ? 6 : row == 7 ? 222 : 43 + ((int)row - 1) * 29;
+        RECT box = {row == 0 ? 40 : 18, top, TRACE_WIDTH - 14, top + 29};
+        UINT flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+        SelectObject(context, row ? normal : strong);
+        if (*labels[row]) {
+            SetTextColor(context, row == 4 || row == 5 ? RGB(252, 201, 139) : RGB(144, 208, 255));
+            DrawTextW(context, labels[row], -1, &box, flags);
+            box.left = 112;
+        }
+        SetTextColor(context, !row ? highlight : row == 7 ? muted : ink);
+        DrawTextW(context, view->rows[row], -1, &box, flags);
+    }
+    RestoreDC(context, saved);
+}
+
 void panel_selection(const vise_draw_api_v1 *draw, const Geometry *geometry, const EditorView *view)
 {
     float size = fmaxf(1, geometry->height / 1080);

@@ -40,6 +40,10 @@ static SRWLOCK guard = SRWLOCK_INIT;
 static Scene current;
 static Geometry viewport;
 static uint32_t toolbox;
+static uint32_t monitor;
+static TraceView last_trace;
+static PaintTrace receipt;
+static unsigned painted;
 static EditorView last_view;
 static Channel last_channel;
 static Style style;
@@ -241,6 +245,14 @@ Geometry hud_geometry(void)
     return result;
 }
 
+PaintTrace hud_paint_trace(void)
+{
+    AcquireSRWLockShared(&guard);
+    PaintTrace result = receipt;
+    ReleaseSRWLockShared(&guard);
+    return result;
+}
+
 static bool prepare(Layer *layer, Caption *caption, const Channel *channel, bool speakers)
 {
     if (caption->alpha <= 0)
@@ -284,7 +296,8 @@ static void paint(const vise_draw_api_v1 *draw, unsigned lane, Box area, float s
                      1, 1, 1, alpha)) {
         bridge.destroy(bridge.ctx, layer->canvas);
         *layer = (Layer){0};
-    }
+    } else
+        painted |= 1u << lane;
 }
 
 static float inside(float position, float length, float total)
@@ -570,6 +583,59 @@ static void lyrics(const vise_draw_api_v1 *draw, Geometry *geometry, Scene *scen
     }
 }
 
+static bool upload_panel(uint32_t canvas, uint8_t alpha)
+{
+    GdiFlush();
+    for (unsigned pos = 0; pos < CANVAS_HEIGHT * CANVAS_WIDTH; ++pos) {
+        uint32_t rgb = mask[pos];
+        rgba[4 * pos] = (uint8_t)(rgb >> 16);
+        rgba[4 * pos + 1] = (uint8_t)(rgb >> 8);
+        rgba[4 * pos + 2] = (uint8_t)rgb;
+        rgba[4 * pos + 3] = rgb ? alpha : 0;
+    }
+    return bridge.update(bridge.ctx, canvas, rgba, sizeof rgba, CANVAS_WIDTH * 4);
+}
+
+static void diagnostics(const Geometry *geometry, const TraceView *view)
+{
+    if (!view->visible || !create_surface())
+        return;
+    if (!monitor)
+        monitor = bridge.create(bridge.ctx, CANVAS_WIDTH, CANVAS_HEIGHT);
+    if (!monitor)
+        return;
+    if (memcmp(view, &last_trace, sizeof *view)) {
+        memset(mask, 0, sizeof rgba);
+        panel_trace(context, fonts[4], fonts[2], view);
+        if (!upload_panel(monitor, 229))
+            return;
+        last_trace = *view;
+    }
+    float scale = fminf(geometry->height / 1080, geometry->width * 0.46f / TRACE_WIDTH);
+    float margin = geometry->width * 0.025f;
+    Box area = {margin, geometry->height * 0.37f, TRACE_WIDTH * scale, TRACE_HEIGHT * scale};
+    Box original = area;
+    if (!place(geometry, &area, margin) || intersects(area, geometry->groups[SONG])) {
+        area = original;
+        for (unsigned slot = 0; slot < 4; ++slot) {
+            Box candidate = original;
+            candidate.top = geometry->height * (slot < 2 ? 0.06f : 0.66f);
+            if (slot % 2)
+                candidate.left = geometry->width - margin - candidate.width;
+            if (available(geometry, candidate, margin) && !intersects(candidate, geometry->groups[SONG])) {
+                area = candidate;
+                break;
+            }
+        }
+    }
+    if (!bridge.draw(bridge.ctx, monitor, area.left, area.top, CANVAS_WIDTH * scale, CANVAS_HEIGHT * scale,
+                     1, 1, 1, 1)) {
+        bridge.destroy(bridge.ctx, monitor);
+        monitor = 0;
+        last_trace.visible = false;
+    }
+}
+
 static void tools(const vise_draw_api_v1 *draw, const Geometry *geometry, const Scene *scene)
 {
     if (!create_surface())
@@ -586,15 +652,7 @@ static void tools(const vise_draw_api_v1 *draw, const Geometry *geometry, const 
     if (memcmp(&last_view, &view, sizeof view) || memcmp(&last_channel, &channel, sizeof channel)) {
         memset(mask, 0, sizeof rgba);
         panel_render(context, fonts[4], fonts[2], &view, &channel);
-        GdiFlush();
-        for (unsigned pos = 0; pos < CANVAS_HEIGHT * CANVAS_WIDTH; ++pos) {
-            uint32_t rgb = mask[pos];
-            rgba[4 * pos] = (uint8_t)(rgb >> 16);
-            rgba[4 * pos + 1] = (uint8_t)(rgb >> 8);
-            rgba[4 * pos + 2] = (uint8_t)rgb;
-            rgba[4 * pos + 3] = rgb ? 249 : 0;
-        }
-        if (!bridge.update(bridge.ctx, toolbox, rgba, sizeof rgba, CANVAS_WIDTH * 4))
+        if (!upload_panel(toolbox, 249))
             return;
         last_view = view;
         last_channel = channel;
@@ -620,12 +678,29 @@ void VISE_CALL hud_draw(void *user, const vise_draw_api_v1 *draw)
         ? viewport.occupied[SECONDARY] : (Box){0};
     ReleaseSRWLockShared(&guard);
     Geometry geometry = {.width = draw->viewport_width, .height = draw->viewport_height};
+    painted = 0;
     subtitles(draw, &geometry, &scene, previous_secondary);
     lyrics(draw, &geometry, &scene);
+    PaintTrace result = {0};
     if (scene.edit.open)
         tools(draw, &geometry, &scene);
+    else if (scene.trace.enabled) {
+        diagnostics(&geometry, &scene.trace);
+        result.time = scene.time_ms;
+        result.painted = painted;
+        for (unsigned lane = 0; lane < LANE_COUNT; ++lane) {
+            if (scene.frame.lines[lane].alpha <= 0 || lane == LEAVING || lane == PREVIOUS || lane == UPCOMING)
+                continue;
+            unsigned group = lane < DISPATCH ? DIALOGUE : lane < PROGRAM ? DISPATCHES : lane == PROGRAM ? BROADCAST : SONG;
+            Channel channel = scene.layout.channels[group];
+            result.expected |= 1u << lane;
+            if (!channel.enabled || !channel.opacity)
+                result.disabled |= 1u << lane;
+        }
+    }
     AcquireSRWLockExclusive(&guard);
     viewport = geometry;
+    receipt = result;
     ReleaseSRWLockExclusive(&guard);
 }
 
@@ -634,6 +709,11 @@ void hud_close(void)
     memset(rows, 0, sizeof rows);
     if (toolbox)
         bridge.destroy(bridge.ctx, toolbox);
+    if (monitor)
+        bridge.destroy(bridge.ctx, monitor);
+    monitor = 0;
+    last_trace.visible = false;
+    receipt = (PaintTrace){0};
     toolbox = 0;
     last_view.open = false;
     for (unsigned index = 0; index < LANE_COUNT; ++index) {

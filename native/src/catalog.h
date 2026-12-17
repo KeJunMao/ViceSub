@@ -17,6 +17,7 @@ typedef struct {
 } Entry;
 
 enum ProgramMode { STEM, PODCAST, SPEECH };
+enum ProgramMatch { PROGRAM_OK, NO_DURATION, OTHER_STATION, NEED_SOURCE, MANY_PROGRAMS, REJECT_PODCAST };
 typedef struct {
     uint32_t stream, signature, duration, station, mode, address;
 } Program;
@@ -51,6 +52,9 @@ const Bank *catalog_bank(const Catalog *catalog, const uint32_t *header, const u
 uint32_t catalog_track(const Catalog *catalog, uint32_t hash);
 const Entry *catalog_speech(const Catalog *catalog, uint32_t voice, uint32_t stream);
 uint32_t catalog_stem(const Catalog *catalog, const uint32_t *header);
+bool catalog_is_stem(const uint32_t *header);
+const Program *catalog_resolve(const Catalog *catalog, uint32_t station, uint32_t duration, uint32_t source,
+                               enum ProgramMatch *match);
 const Program *catalog_program(const Catalog *catalog, uint32_t station, uint32_t duration, uint32_t source);
 bool catalog_read(Catalog *catalog, uint32_t address, Recording *recording);
 const Cue *recording_cue(const Recording *recording, uint32_t position);

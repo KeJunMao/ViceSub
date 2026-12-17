@@ -16,6 +16,8 @@ enum {
 };
 _Static_assert(VISE_ABI_MAJOR == 1 && VISE_ABI_MINOR >= REQUIRED_ABI_MINOR, "VISE ABI 1.6 or later required");
 
+enum DiagnosticMode { BASIC_LOG, REQUEST_LOG, AUDIO_TRACE };
+
 static vise_host_api_v1 host;
 static Catalog catalog;
 static Playback player;
@@ -30,7 +32,8 @@ typedef struct {
 static SRWLOCK key_guard = SRWLOCK_INIT;
 static KeyPress keys[32];
 static unsigned queued;
-static bool visible, diagnostics, require_incident;
+static bool visible, require_incident;
+static enum DiagnosticMode diagnostics;
 static uint64_t next_track, next_stats, next_speech;
 static uint32_t previous_timer;
 static unsigned requests, matched, dropped, radius, radio_radius;
@@ -44,6 +47,8 @@ static void log_message(const char *format, ...)
     vsnprintf(text, sizeof text, format, args);
     va_end(args);
     host.log(host.ctx, VISE_LOG_INFO, (vise_str_view_t){text, strlen(text)});
+    if (diagnostics == AUDIO_TRACE)
+        trace_write("%s", text);
 }
 
 static unsigned option(const wchar_t *key, unsigned fallback, unsigned minimum, unsigned maximum)
@@ -121,7 +126,8 @@ static void sync_radio(void)
     last_player_station = station;
     last_player_track = track;
     bool search = valid && !driving && !retuning && (!started || left_vehicle);
-    NearbyRadio receiver = world_nearby_radio(&host, player.now, search ? radio_radius : 0, NULL);
+    NearbyRadio receiver = world_nearby_radio(&host, player.now, search ? radio_radius : 0,
+                                             diagnostics == AUDIO_TRACE ? trace_write : NULL);
     if (receiver.selected) {
         station = receiver.station;
         track = native(0x82c12348be8ef532ULL, station, 1);
@@ -132,7 +138,8 @@ static void sync_radio(void)
     bool changed = station != last_station || track != last_track;
     bool playing = valid && !unavailable && started && !retuning && track && (!left_vehicle || receiver.selected) &&
                    (!driving || (vehicle.on && vehicle.station == station));
-    float clock = playing ? track_seconds(0x9f04fc8ddb7dc4caULL, station) : -1;
+    bool inspect_track = diagnostics == AUDIO_TRACE && track;
+    float clock = playing || inspect_track ? track_seconds(0x9f04fc8ddb7dc4caULL, station) : -1;
     bool progressing = radio_progressing(player.now, playing ? clock : -1, switched || changed);
     bool waiting = receiver.selected && playing && clock >= 0 && !progressing;
     playing = playing && clock >= 0 && !waiting;
@@ -143,10 +150,11 @@ static void sync_radio(void)
         if ((!receiver.selected && (switched || !playing)) || !recent_source)
             signals.radio_source = UINT32_MAX;
     }
-    uint32_t song = playing ? catalog_track(&catalog, track) : UINT32_MAX;
+    uint32_t song = playing || inspect_track ? catalog_track(&catalog, track) : UINT32_MAX;
     uint32_t address = playing ? song : UINT32_MAX;
     uint32_t duration = 0;
     float length = -1;
+    enum ProgramMatch match = PROGRAM_OK;
     const Program *program = NULL;
     if (playing && address == UINT32_MAX) {
         length = track_seconds(0xbd161dcea2827a85ULL, station);
@@ -157,13 +165,25 @@ static void sync_radio(void)
                 if (candidate && candidate->address == signals.radio_source)
                     source = signals.radio_source;
             }
-            program = catalog_program(&catalog, station, duration, source);
+            program = catalog_resolve(&catalog, station, duration, source, &match);
             if (program && pending == program->address)
                 address = program->address;
         }
     }
     pending = program ? program->address : UINT32_MAX;
     playback_track(&player, &catalog, address, seconds >= 0 ? (uint32_t)(seconds * 1000) : 0);
+    if (diagnostics == AUDIO_TRACE) {
+        trace_radio(player.now, (RadioTrace){
+            .match = match, .station = station, .track = track, .entity = vehicle.station,
+            .clock = clock, .length = length, .song = song, .source = source,
+            .recent = signals.radio_source, .candidate = pending, .address = address,
+            .vehicle = driving, .on = vehicle.on, .equipped = vehicle.equipped, .law = vehicle.law,
+            .started = started, .retuning = retuning, .receiver = receiver, .search = search && radio_radius,
+            .radius = radio_radius, .player_station = last_player_station,
+            .valid = valid, .unavailable = unavailable, .tuned = tuned, .left_vehicle = left_vehicle,
+            .waiting = waiting, .decoded = player.track.count != 0, .podcast = program && program->mode == PODCAST
+        });
+    }
     if (!initialized || switched || changed || last_address != address || playing != last_playing ||
         vehicle.on != previous.on || vehicle.station != previous.station ||
         vehicle.equipped != previous.equipped || vehicle.law != previous.law ||
@@ -195,7 +215,8 @@ static void VISE_CALL key(void *user, uint32_t code, int32_t down, uint32_t modi
         return;
     if (!(code >= VK_LEFT && code <= VK_DOWN) && !(code >= '1' && code <= '4') &&
         code != VK_RETURN && code != VK_ESCAPE &&
-        code != VK_OEM_PLUS && code != VK_OEM_MINUS && code != 'E' && code != 'Z' && code != 'Y')
+        code != VK_OEM_PLUS && code != VK_OEM_MINUS && code != 'E' && code != 'Z' && code != 'Y' &&
+        !(diagnostics == AUDIO_TRACE && (code == 'M' || code == 'D') && modifiers == (VISE_KEY_MOD_CTRL | VISE_KEY_MOD_ALT)))
         return;
     AcquireSRWLockExclusive(&key_guard);
     if (queued < 32)
@@ -246,6 +267,10 @@ static void input(const Frame *live)
     }
     for (unsigned index = 0; index < length; ++index) {
         unsigned code = batch[index].code, modifiers = batch[index].modifiers;
+        if ((code == 'M' || code == 'D') && game_window()) {
+            trace_input(code, &player, live);
+            continue;
+        }
         bool toggle = code == 'E' && modifiers == (VISE_KEY_MOD_CTRL | VISE_KEY_MOD_ALT);
         if (editor.view.open) {
             int action = toggle ? COMMIT_EDIT : editor_key(&editor, code, modifiers == VISE_KEY_MOD_CTRL);
@@ -295,9 +320,12 @@ static void VISE_CALL tick(void *user, double seconds)
         player.now += (uint32_t)(seconds * 1000 + 0.5);
     previous_timer = timer;
     Request batch[REQUEST_LIMIT];
+    static Observations samples;
     unsigned lost;
-    unsigned length = audio_drain(batch, &lost);
+    unsigned length = audio_drain(batch, &lost, diagnostics == AUDIO_TRACE ? &samples : NULL);
     dropped += lost;
+    if (diagnostics == AUDIO_TRACE)
+        trace_audio(player.now, &samples, lost);
     for (unsigned pos = 0; pos < length; ++pos) {
         Request event = batch[pos];
         if (event.stage == DATA || event.stage == PROGRAM_DATA) {
@@ -305,7 +333,7 @@ static void VISE_CALL tick(void *user, double seconds)
             matched += event.address != UINT32_MAX;
         }
         signals_receive(&signals, &catalog, event, player.now, log_message);
-        if (diagnostics)
+        if (diagnostics == REQUEST_LOG)
             log_message("[ViceSubNative] data t=%llu stage=%u asset=audio_%llx_%08x index=%u address=%08x",
                         player.now, event.stage, event.offset, event.stream, event.index, event.address);
     }
@@ -315,7 +343,7 @@ static void VISE_CALL tick(void *user, double seconds)
     if (player.now >= next_speech && (player.enabled & ((1u << NPC) | (1u << OFFICER)))) {
         next_speech = player.now + 80;
         world_sample(&host, &player, &catalog, radius, &signals, observed_incident,
-                     log_message, NULL);
+                     log_message, diagnostics == AUDIO_TRACE ? trace_write : NULL);
     }
     signals_dispatch(&signals, &player, &catalog, observed_incident, audio_cursor, log_message);
     if (player.now >= next_track && (player.enabled & ((1u << MUSIC) | (1u << RADIO)))) {
@@ -354,6 +382,8 @@ static void VISE_CALL tick(void *user, double seconds)
         if (!player.dual)
             scene.frame.lines[SECONDARY].alpha = 0;
     }
+    if (diagnostics == AUDIO_TRACE)
+        trace_frame(&scene.trace, &signals, &player, &live, observed_incident, visible, editor.view.open, hud_paint_trace());
     hud_publish(&scene);
 }
 
@@ -378,7 +408,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
     HMODULE core = GetModuleHandleW(L"vise_core.dll");
     capture_input = (void (VISE_CALL *)(int))(void *)GetProcAddress(core, "vise_core_set_input_capture");
     menu_open = (void (VISE_CALL *)(int))(void *)GetProcAddress(core, "vise_core_set_menu_open");
-    diagnostics = option(L"Diagnostics", 0, 0, 1);
+    diagnostics = option(L"Diagnostics", BASIC_LOG, BASIC_LOG, AUDIO_TRACE);
     radius = option(L"DialogueMeters", 12, 1, 30);
     radio_radius = option(L"RadioMeters", 12, 0, 30);
     require_incident = option(L"RequireIncident", 1, 0, 1);
@@ -398,6 +428,14 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
         catalog_close(&catalog);
         return VISE_ERR_NOT_SUPPORTED;
     }
+    if (diagnostics == AUDIO_TRACE) {
+        signals.decision = trace_decision;
+        bool opened = trace_open(root);
+        log_message("[ViceSubNative] audio-trace file=%s enabled=%u categories=%02x delayMs=%u "
+                    "dispatch=%d radio=%d lyrics=%d dispatchHoldMs=%u", opened ? "open" : "failed", (unsigned)visible, player.enabled,
+                    player.delay, layout.channels[DISPATCHES].enabled, layout.channels[BROADCAST].enabled,
+                    layout.channels[SONG].enabled, player.dispatch_hold);
+    }
     vise_handle_t timer = {0}, hud = {0}, keyboard = {0};
     vise_status_t status = api->register_hud(api->ctx, hud_draw, NULL, &hud);
     if (status == VISE_OK)
@@ -405,7 +443,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
     if (status == VISE_OK)
         status = api->register_key(api->ctx, key, NULL, &keyboard);
     if (status == VISE_OK)
-        status = audio_start(api, &catalog);
+        status = audio_start(api, &catalog, diagnostics == AUDIO_TRACE);
     if (status != VISE_OK) {
         if (vise_handle_valid(keyboard))
             api->unregister_key(api->ctx, keyboard);
@@ -414,8 +452,14 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
         if (vise_handle_valid(hud))
             api->unregister_hud(api->ctx, hud);
         log_message("[ViceSubNative] Registration failed (%d), check game build and conflicting plugins", status);
+        trace_close();
         catalog_close(&catalog);
         return status;
+    }
+    if (diagnostics == AUDIO_TRACE) {
+        AudioStats stats = audio_stats();
+        trace_write("observers speechBinding=%d speechSelection=%d radioMeters=%u requireIncident=%d speechMix=%d",
+                    stats.binding_enabled, stats.selection_enabled, radio_radius, require_incident, stats.mix_enabled);
     }
     profile_watch(root);
     log_message("[ViceSubNative] ready version=" VSN_VERSION " banks=%u tracks=%u programs=%u voices=%u radius=%u incident=%u viseAbi=%u.%u",
@@ -431,6 +475,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *api)
         finish_edit(DISCARD_EDIT);
     profile_stop();
     audio_stop();
+    trace_close();
     hud_close();
     catalog_close(&catalog);
 }

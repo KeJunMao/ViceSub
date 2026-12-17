@@ -10,8 +10,10 @@ from tools.catalog import (BANK, BLOCK, ENTRY, HEADER, PROGRAM, Blocks, CENTRAL,
 
 
 def fixture():
+    Path("build/marks/plugins/ViceSubNative").mkdir(parents=True, exist_ok=True)
     output = Path("build/plugins/ViceSubNative/catalog.vsc")
     output.parent.mkdir(exist_ok=True, parents=True)
+    output.with_name("settings.ini").write_bytes(b"[Subtitles]\r\nDiagnostics=0\r\n")
     raw = BytesIO()
     with closing(Blocks(raw)) as blocks:
         first = blocks.append(encode([(0, 2, "First line", "第一句"), (2, 4, "Second line", "第二句")], CENTRAL))
@@ -28,7 +30,8 @@ def fixture():
         podcast = blocks.append(encode([(0, 1, "First", "开场"), (30, 40, "Podcast", "播客")], RADIO))
         blocks.flush()
     with output.open("wb") as data:
-        data.write(HEADER.pack(b"VSNAT03\0", 3, 8, 1, 1, len(raw.getvalue()), BLOCK, 1, 5))
+        data.write(HEADER.pack(b"VSNAT03\0", 4, 9, 1, 1, len(raw.getvalue()), BLOCK, 1, 5))
+        data.write(BANK.pack(1, 40, 9, 9, 9, 3, 4, 8, 16384))
         data.write(BANK.pack(2, 88, 1, 2, 2, 3, 4, 0, 4096))
         data.write(BANK.pack(2, 96, 3, 4, 4, 3, 4, 6, 12288))
         data.write(BANK.pack(4, 88, 0x0a8ac5ee, 0x1cf26ad1, 0x1ee1b464, 3, 4, 2, 8192))
@@ -40,8 +43,9 @@ def fixture():
         data.write(ENTRY.pack(0x1ee1b464 | (OFFICER_RADIO << 29), call))
         data.write(ENTRY.pack(3 | (CENTRAL << 29), third))
         data.write(ENTRY.pack(4 | (HELI << 29), fourth))
+        data.write(ENTRY.pack(9, 0xffffffff))
         data.write(ENTRY.pack(123, song))
-        data.write(ENTRY.pack(0x9a7458e0, 2))
+        data.write(ENTRY.pack(0x9a7458e0, 3))
         data.write(PROGRAM.pack(15, 0x55000000, 350203, 777, STEM, talk))
         data.write(PROGRAM.pack(15, 0x55000000, 350203, 779, STEM, talk))
         data.write(PROGRAM.pack(16, 0x55000000, 612350, 0, PODCAST, podcast))

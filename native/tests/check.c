@@ -20,6 +20,9 @@ static int (*locate)(const uint32_t *, const uint32_t *, uint32_t);
 static uintptr_t (*current)(uintptr_t, uint32_t);
 static int (*bind_wave)(const uint8_t *, const void *);
 static int (*bind_speech)(const uint8_t *);
+static bool (*select_speech)(const uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t, uintptr_t, uintptr_t);
+static bool (*update_speech)(const uint8_t *, uint32_t, const uint8_t *);
+static unsigned speech_updates;
 static const uint32_t speech_bank[] = {0x54414441, 0xff020001, 4, 88, 0x0a8ac5ee, 0x16c9de6a,
                                        0x1cf26ad1, 0x1ee1b464, 3, 4};
 static float distance = 20, other_distance = 5, position, duration;
@@ -108,6 +111,20 @@ static int bind_speech_original(const uint8_t *sound)
     return 1;
 }
 
+static bool select_speech_original(const uint8_t *sound, uint32_t voice, uint32_t alternate, uint32_t partial,
+                                   uint32_t take, uintptr_t first, uintptr_t second)
+{
+    assert(sound && voice == 0x9a7458e0 && !alternate && partial == 0x3e590fc0 && take == 2 && !first && !second);
+    return true;
+}
+
+static bool update_speech_original(const uint8_t *sound, uint32_t elapsed, const uint8_t *parameters)
+{
+    assert(sound && parameters && parameters[0x44] == 0x78);
+    ++speech_updates;
+    return elapsed == 17;
+}
+
 static void prepare_channel(const uint32_t *header)
 {
     const uint16_t channel = 37, identity[] = {8, 0};
@@ -183,6 +200,12 @@ static vise_status_t hook(void *ctx, const vise_hook_desc_v1 *desc, vise_handle_
             return VISE_ERR_UNAVAILABLE;
         bind_speech = desc->detour;
         *desc->original = (void *)bind_speech_original;
+    } else if (desc->target_rva == 0x043d2b80) {
+        select_speech = desc->detour;
+        *desc->original = (void *)select_speech_original;
+    } else if (desc->target_rva == 0x020d7b90) {
+        update_speech = desc->detour;
+        *desc->original = (void *)update_speech_original;
     } else {
         assert(desc->target_rva == 0x051dc3c0);
         current = desc->detour;
@@ -888,6 +911,98 @@ static void receiver_test(vise_draw_api_v1 *draw)
     puts("Verified closest powered radio, tuned station, distance, stale clock, car priority and cleanup");
 }
 
+static void dispatched_speech_test(vise_draw_api_v1 *draw, uint8_t *sound)
+{
+    static const uint32_t reports[][2] = {
+        {0x3670a195, 0x322c9088}, {0xd5280a3d, 0x46fe912e},
+        {0x0445abe2, 0x08c14493}, {0x8e2b127b, 0x2aafd627}
+    };
+    unsigned previous = dialogue_changes, calls = officer_calls, plays = cursor_lines;
+    remote_partial = 0xf82a2537;
+    remote_context = 0xea2f6186;
+    memcpy(sound + 0x110, &remote_partial, sizeof remote_partial);
+    for (unsigned repeat = 0; repeat < 4; ++repeat) {
+        remote_officer = true;
+        assert(bind_speech(sound) == 1);
+        wave_cursor[1] = 0;
+        expect_draws(draw, 1);
+        remote_officer = false;
+        wave_cursor[1] = UINT32_MAX;
+        expect_draws(draw, 1);
+    }
+    remote_officer = true;
+    assert(bind_speech(sound) == 1);
+    wave_cursor[3] &= ~CURSOR_MIXED;
+    for (unsigned step = 1; step <= 3; ++step) {
+        wave_cursor[1] = step * 9600;
+        expect_draws(draw, 1);
+    }
+    assert(dialogue_changes == previous && officer_calls == calls && cursor_lines == plays);
+    wave_cursor[3] |= CURSOR_MIXED;
+    for (unsigned step = 4; step <= 6; ++step) {
+        wave_cursor[1] = step * 9600;
+        expect_draws(draw, step == 6 ? 2 : 1);
+    }
+    assert(dialogue_changes == previous + 1 && officer_lanes[PRIMARY] && cursor_lines == plays);
+    remote_officer = false;
+    wave_cursor[1] = UINT32_MAX;
+    expect_draws(draw, 1);
+    for (unsigned index = 0; index < sizeof reports / sizeof *reports; ++index) {
+        remote_partial = reports[index][0];
+        remote_context = reports[index][1];
+        memcpy(sound + 0x110, &remote_partial, sizeof remote_partial);
+        remote_officer = true;
+        assert(bind_speech(sound) == 1);
+        wave_cursor[1] = 0;
+        expect_draws(draw, 1);
+        wave_cursor[1] = 4800;
+        expect_draws(draw, 1);
+        wave_cursor[1] = 14400;
+        expect_draws(draw, 2);
+        assert(officer_calls == calls + index + 1 && cursor_lines == plays + index + 1);
+        assert(radio_tag && dialogue_changes == previous + 1);
+        remote_officer = false;
+        wave_cursor[1] = UINT32_MAX;
+        expect_held(draw, 1);
+    }
+    remote_partial = 0x3e590fc0;
+    remote_context = 0x062029f1;
+    puts("Verified silent dispatched speakers, late mixed speech and four radio contexts with no duplicate dialogue");
+}
+
+static void speech_mix_test(const uint8_t *input)
+{
+    uint8_t sound[0x130], parameters[0x54] = {0};
+    const uint16_t filters[] = {3400, 71, 300, 71}, source[] = {4500, 200}, sends[] = {1, 2, 3, 4};
+    const uint32_t routing[] = {0x12345678, 0xabcdef01}, positions[] = {0, 0, 41, 60, 58, 58};
+    const uint16_t invalid = UINT16_MAX;
+    memcpy(sound, input, sizeof sound);
+    memcpy(sound + 0x94, source, sizeof source);
+    memcpy(parameters + 0x20, filters, sizeof filters);
+    memcpy(parameters + 0x3c, sends, sizeof sends);
+    memcpy(parameters + 0x44, routing, sizeof routing);
+    assert(update_speech);
+    for (unsigned index = 0; index < sizeof positions / sizeof *positions; ++index) {
+        memcpy(sound + 0x114, positions + index, sizeof positions[index]);
+        assert(update_speech(sound, 17, parameters));
+    }
+    sound[0x10a] = 2;
+    assert(!update_speech(sound, 16, parameters));
+    sound[0x10c] = 0xff;
+    assert(update_speech(sound, 17, parameters));
+    sound[0x110] = 0xff;
+    assert(update_speech(sound, 17, parameters));
+    sound[0x108] = 9;
+    assert(update_speech(sound, 17, parameters));
+    memcpy(sound + 0x126, &invalid, sizeof invalid);
+    assert(!update_speech(sound, 16, parameters));
+    memcpy(sound + 0x126, input + 0x126, sizeof invalid);
+    memcpy(sound + 0xb4, &invalid, sizeof invalid);
+    sound[0x108] = 10;
+    assert(update_speech(sound, 17, parameters));
+    assert(speech_updates == 12);
+}
+
 static void prepare_speech(uint8_t *sound, uint32_t partial)
 {
     static const uint8_t definition[] = {4, 1, 2, 3, 4};
@@ -968,6 +1083,265 @@ static void tagged_speech_test(vise_draw_api_v1 *draw, unsigned other)
     primary_query = 0;
     primary_take = 1;
     puts("Verified nearby officer radio tags, mixed output, field reuse, late tags and shared speaker letter");
+}
+
+static void speech_binding_test(vise_draw_api_v1 *draw)
+{
+    uint8_t sound[0x130] = {0};
+    uint32_t voice = 0x9a7458e0, partial = 0x3e590fc0;
+    prepare_speech(sound, partial);
+    assert(select_speech && bind_speech);
+    assert(select_speech(sound, voice, 0, partial, 2, 0, 0));
+    unsigned before = cursor_lines;
+    sound[0x10a] = 2;
+    assert(bind_speech(sound) == 1);
+    wave_cursor[1] = 4800;
+    expect_draws(draw, 1);
+    wave_cursor[1] = 14400;
+    expect_draws(draw, 1);
+    assert(cursor_lines == before);
+    sound[0x10a] = 1;
+    assert(bind_speech(sound) == 1);
+    speech_mix_test(sound);
+    expect_draws(draw, 1);
+    expect_draws(draw, 1);
+    assert(cursor_lines == before);
+    wave_cursor[1] = 24000;
+    expect_draws(draw, 2);
+    assert(cursor_lines == before + 1);
+    primary_take = 1;
+    primary_query = 0xb6c9de6a;
+    primary_is_officer = talking = true;
+    wave_cursor[1] += 9600;
+    expect_draws(draw, 2);
+    wave_cursor[1] += 9600;
+    expect_draws(draw, 2);
+    assert(officer_lanes[PRIMARY] && cursor_lines == before + 1);
+    primary_query = 0xaaaabbbb;
+    expect_draws(draw, 1);
+    expect_draws(draw, 1);
+    primary_is_officer = talking = false;
+    primary_query = 0;
+    wave_cursor[1] = UINT32_MAX;
+    expect_draws(draw, 1);
+    invalid_roster = script_thread = true;
+    tick(NULL, 0.5);
+    assert(roster_queries && !open_sets);
+    invalid_roster = false;
+    unsigned previous = dialogue_changes;
+    unsigned previous_queries = roster_queries;
+    remote_officer = wrong_voice = true;
+    voice = 99;
+    memcpy(sound + 0x10c, &voice, sizeof voice);
+    assert(bind_speech(sound) == 1);
+    wave_cursor[1] = 4800;
+    tick(NULL, 0.1);
+    assert(roster_queries == previous_queries + 1 && !open_sets);
+    wave_cursor[1] = 14400;
+    expect_draws(draw, 1);
+    assert(dialogue_changes == previous && cursor_lines == before + 1);
+    wave_cursor[1] = 24000;
+    expect_draws(draw, 2);
+    assert(!open_sets && roster_queries == previous_queries + 1 && officer_lanes[PRIMARY]);
+    assert(dialogue_changes == previous + 1 && cursor_lines == before + 1);
+    wave_cursor[1] = UINT32_MAX;
+    remote_officer = false;
+    expect_draws(draw, 1);
+    dispatched_speech_test(draw, sound);
+    wrong_voice = script_thread = false;
+    puts("Verified speech selection, direct channel binding, stale slot rejection and actor deduplication");
+}
+
+static void read_trace_file(const wchar_t *root, char *text, size_t capacity)
+{
+    wchar_t pattern[256], path[512] = {0};
+    swprintf(pattern, 256, L"%ls\\plugins\\ViceSubNative\\audio-trace-*-%lu.log", root, GetCurrentProcessId());
+    WIN32_FIND_DATAW found;
+    HANDLE search = FindFirstFileW(pattern, &found);
+    assert(search != INVALID_HANDLE_VALUE);
+    FILETIME newest = {0};
+    do {
+        if (CompareFileTime(&newest, &found.ftLastWriteTime) < 0) {
+            newest = found.ftLastWriteTime;
+            swprintf(path, 512, L"%ls\\plugins\\ViceSubNative\\%ls", root, found.cFileName);
+        }
+    } while (FindNextFileW(search, &found));
+    FindClose(search);
+    FILE *log = _wfopen(path, L"rb");
+    assert(log);
+    size_t length = fread(text, 1, capacity - 1, log);
+    assert(length && feof(log));
+    text[length] = 0;
+    fclose(log);
+}
+
+static void mark_test(void)
+{
+    static Playback playback;
+    static Observations observations;
+    assert(trace_open(L"build\\marks"));
+    Frame live = {0};
+    live.lines[PRIMARY] = (Caption){.alpha = 1, .kind = OFFICER, .speaker = 'B', .zh = "私密测试"};
+    live.lines[DISPATCH + 2] = (Caption){.alpha = 0.7f, .kind = CENTRAL, .original = "Private sample"};
+    playback.voices[PRIMARY].recording.address = 0x12345;
+    playback.dispatch[2].recording.address = 0x9876;
+    playback.dispatch[2].previous.id = 1;
+    observations.mix_count = 1;
+    observations.mix[0] = (SpeechMix){.channel = 17, .bank = 3, .index = 19, .voice = 12, .partial = 0x3670a195,
+                                      .low_pass = 3500, .high_pass = 200, .position = 41};
+    trace_audio(1000, &observations, 0);
+    observations.mix[0].position = 171;
+    observations.mix[0].low_pass = 3300;
+    trace_audio(1130, &observations, 0);
+    playback.now = 1350;
+    trace_input('M', &playback, &live);
+    live.lines[PRIMARY].alpha = live.lines[DISPATCH + 2].alpha = 0;
+    playback.now = 7200;
+    observations.mix_count = 0;
+    trace_audio(playback.now, &observations, 0);
+    trace_input('M', &playback, &live);
+    trace_close();
+    char text[8192];
+    read_trace_file(L"build\\marks", text, sizeof text);
+    assert(strstr(text, "mark-line t=1350 id=1 lane=dialogue0 address=00012345 kind=1 tag=B held=0"));
+    assert(strstr(text, "mark-line t=1350 id=1 lane=dispatch2 address=00009876 kind=2 tag=- held=1"));
+    assert(strstr(text, "mark-mix t=1350 id=1 ageMs=220 channel=17 bank=3 index=19 voice=0000000c context=322c9088 "
+                        "speechMs=171 lpHz=3300 hpHz=200"));
+    assert(strstr(text, "mark t=7200 id=2") && !strstr(text, "mark-mix t=7200") && !strstr(text, "mark-line t=7200"));
+    assert(!strstr(text, "私密测试") && !strstr(text, "Private sample"));
+    puts("Verified marker snapshots, retained captions, mix expiry and omitted subtitle text");
+}
+
+static void trace_test(vise_host_api_v1 *api, vise_draw_api_v1 *draw)
+{
+    wchar_t settings[1024];
+    assert(GetFullPathNameW(L"build\\plugins\\ViceSubNative\\settings.ini", 1024, settings, NULL));
+    assert(WritePrivateProfileStringW(L"Subtitles", L"Diagnostics", L"2", settings));
+    HMODULE plugin = LoadLibraryW(L"dist\\ViceSubNative.asi");
+    assert(plugin);
+    vise_plugin_entry_fn init = (vise_plugin_entry_fn)(void *)GetProcAddress(plugin, "vise_plugin_init");
+    vise_plugin_shutdown_fn stop = (vise_plugin_shutdown_fn)(void *)GetProcAddress(plugin, "vise_plugin_shutdown");
+    vise_plugin_info_v1 info = {0};
+    assert(init && stop && init(api, &info) == VISE_OK);
+    assert(WritePrivateProfileStringW(L"Subtitles", L"Diagnostics", L"0", settings));
+    vehicle = station = track = wanted = 0;
+    uint32_t stem[] = {0x54414441, 0xff250001, 2, 64, 0, 0, 0, 0, 0, 15, 0, 0x48000000, 0, 0x55000000};
+    const uint32_t *object[] = {stem, NULL, stem + 4};
+    assert(observe(object, 0, 0x55) == 2);
+    prepare_channel(stem);
+    wave_cursor[1] = 4800;
+    expect_draws(draw, 1);
+    wave_cursor[1] = 14400;
+    expect_draws(draw, 1);
+    wave_cursor[1] = UINT32_MAX;
+    stem[9] = 99;
+    assert(observe(object, 0, 0x55) == 2);
+    uint32_t empty[] = {0x54414441, 0xff020001, 1, 40, 9, 3, 4};
+    const uint32_t *missing[] = {empty, NULL, empty + 4};
+    assert(observe(missing, 0, 0x55) == 2);
+    empty[3] = 48;
+    assert(observe(missing, 0, 0x55) == 2);
+    expect_draws(draw, 1);
+    uint32_t header[] = {0x54414441, 0xff020001, 2, 88, 1, 2, 3, 4};
+    const uint32_t *dispatch[] = {header, NULL, header + 4};
+    assert(locate(header, header + 4, 1) == 0);
+    assert(observe(dispatch, 0, 0x55) == 2);
+    prepare_channel(header);
+    wave_cursor[1] = 4800;
+    expect_draws(draw, 1);
+    wave_cursor[1] = 14400;
+    expect_draws(draw, 1);
+    wave_cursor[1] = UINT32_MAX;
+    vehicle = 31;
+    started = radio_on = true;
+    station = entity_station = 777;
+    track = 789;
+    duration = 26;
+    position = 1;
+    expect_draws(draw, 1);
+    duration = 350.202f;
+    position = 30;
+    expect_draws(draw, 1);
+    expect_draws(draw, 1);
+    wanted = 2;
+    position = 345.6f;
+    assert(observe(dispatch, 0, 0x55) == 2);
+    prepare_channel(header);
+    wave_cursor[1] = 4800;
+    expect_draws(draw, 2);
+    wave_cursor[1] = 14400;
+    expect_draws(draw, 3);
+    wave_cursor[1] = 24000;
+    tick(NULL, 0.2);
+    begin_frame(1920, 1080);
+    hud(NULL, draw);
+    end_frame(3, "build/audio-trace.bmp");
+    law_vehicle = true;
+    wave_cursor[1] = 33600;
+    position += 0.1f;
+    expect_draws(draw, 2);
+    law_vehicle = false;
+    wave_cursor[1] = UINT32_MAX;
+    vehicle = station = track = 0;
+    expect_held(draw, 1);
+    speech_binding_test(draw);
+    tagged_speech_test(draw, 1);
+    wanted = 0;
+    script_thread = true;
+    receivers[0] = (TestReceiver){.station = 777, .distance = 4, .powered = true};
+    track = 123;
+    position = 3.5f;
+    tick(NULL, 0.5);
+    expect_draws(draw, 1);
+    position += 0.1f;
+    expect_draws(draw, 4);
+    assert(volume_queries && requested_station == 777 && !open_sets);
+    receivers[0].powered = script_thread = false;
+    track = 0;
+    expect_draws(draw, 1);
+    stop(api);
+    FreeLibrary(plugin);
+    char text[98304];
+    read_trace_file(L"build", text, sizeof text);
+    assert(strstr(text, "stage=advanced stream=0000000f") && strstr(text, "state=no-station"));
+    assert(strstr(text, "query=00000001 site=") && strstr(text, "fmt=000abb80") && strstr(text, "search=1"));
+    assert(strstr(text, "match=empty-slot") && strstr(text, "match=unknown-bank") && strstr(text, "match=unknown-stem"));
+    assert(strstr(text, "reason=waiting-mix") && strstr(text, "reason=playing"));
+    assert(strstr(text, "program=ambiguous") && strstr(text, "state=gap") && strstr(text, "state=ready"));
+    assert(strstr(text, "expected=024 drawn=024") && strstr(text, "stop t="));
+    assert(strstr(text, "observers speechBinding=1 speechSelection=1 radioMeters=12 requireIncident=1 speechMix=1"));
+    assert(strstr(text, "tagCount=2 tags=12345678,aabbccdd,00000000,00000000"));
+    assert(strstr(text, "speechType=5 mode=2 audibility=1 phase=5 flags=00000012 modifiers=00000800 "
+                        "allTypes=00000020 playingTypes=00000000 inclusiveTypes=00000020"));
+    assert(strstr(text, "allTypes=00000020 playingTypes=00000020 inclusiveTypes=00000020"));
+    assert(strstr(text, "channel=37 bank=8 index=1 voice=9a7458e0 partial=3e590fc0 context=062029f1 speechMs=41 "
+                        "state=running posMs=150 fmt=001abb80 lpHz=3400 hpHz=300 lpQ=71 hpQ=71 sourceLp=4500 sourceHp=200 "
+                        "sends=0001,0002,0003,0004 routing=12345678 modes=abcdef01"));
+    assert(strstr(text, "speechMs=58 state=running") && strstr(text, "speechMs=58 state=detached"));
+    assert(!strstr(text, "speechMs=60") && !strstr(text, "channel=37 bank=10"));
+    unsigned mixes = 0;
+    for (const char *line = text; (line = strstr(line, "\nmix t=")); ++line)
+        ++mixes;
+    assert(mixes == 7);
+    assert(strstr(text, "stage=select serial=0000002a") && strstr(text, "take=2 candidate=16c9de6a"));
+    assert(strstr(text, "stage=bind serial=0000002a") && strstr(text, "query=b6c9de6a bank=8 index=1 channel=37 verified=1"));
+    assert(strstr(text, "serial=0000002a query=b6c9de6a candidate=0a8ac5ee source=game"));
+    assert(strstr(text, "stream=0aaabbbb voice=9a7458e0") && strstr(text, "address=ffffffff cop=1"));
+    assert(strstr(text, "type=4 flags=04030201 parentType=0 parentFlags=00000000 group=3"));
+    assert(strstr(text, "cop=1 ambient=1 scripted=0") && strstr(text, "reason=field-speech"));
+    assert(strstr(text, "reason=officer-channel"));
+    assert(strstr(text, "state=held") && strstr(text, "roster=dispatch bound=1"));
+    assert(strstr(text, "result=awaiting-output") && strstr(text, "reason=context-radio"));
+    assert(strstr(text, "roster=nearby bound=1 role=5 channelOnly=1 radioTag=1"));
+    assert(strstr(text, "reason=tag-radio") && strstr(text, "radioTag=0") && strstr(text, "radioTag=unknown"));
+    assert(strstr(text, "result=playing role=officer-radio mixed=1"));
+    assert(strstr(text, "meters=145.0 lane=0") && strstr(text, "dispatched=3 extra=1"));
+    const char *police_car = strstr(text, "state=no-receiver");
+    assert(police_car && strstr(police_car, "equipped=1 law=1") && strstr(police_car, "expected=004 drawn=004"));
+    assert(strstr(text, "dispatchHoldMs=3500") && strstr(text, "result=invalid"));
+    assert(strstr(text, "state=waiting-clock") && strstr(text, "state=song"));
+    assert(strstr(text, "meters=4.00 power=1 station=00000309 tuned=00000000 volume=1.000"));
+    puts("Verified audio trace, channel progress without player radio, unmatched resources, incident filtering and HUD");
 }
 
 static void plugin_test(void)
@@ -1247,6 +1621,8 @@ static void plugin_test(void)
     stop(&api);
     FreeLibrary(plugin);
     skip_binding = false;
+    assert(!select_speech && !update_speech);
+    trace_test(&api, &draw);
     editor_test(&draw);
     stack_test(&draw);
     FreeLibrary(core);
@@ -2498,6 +2874,7 @@ int wmain(int argc, wchar_t **argv)
     assert(profile_read(L"build\\invalid") == -1);
     assert(profile_read(L"build\\missing") == -1);
     plugin_test();
+    mark_test();
     playback_test();
     render_test();
     if (argc > 1)
