@@ -224,24 +224,30 @@ static const char *check_output(Signals *signals, Transmission *item, uint64_t n
 {
     bool requires_incident = item->kind == OFFICER ||
         (item->kind >= CENTRAL && item->kind <= AVIATION && !signals->allow_unflagged);
-    bool central_mix = item->kind == CENTRAL && !incident && requires_incident && format;
-    bool officer_mix = (item->kind == OFFICER || item->kind == OFFICER_RADIO) && format;
+    bool closing = false;
+    if (requires_incident && !incident && !waiting_field) {
+        if (item->displaced || now - item->advanced >= STALL_MS)
+            return "no-incident";
+        if (!item->confirmed && !item->closing) {
+            if (item->kind != CENTRAL || !signals->last_incident ||
+                now - signals->last_incident > INCIDENT_END_MS || now - item->loaded > INCIDENT_END_MS)
+                return "no-incident";
+            closing = true;
+        }
+    }
     if (!item->confirmed) {
-        bool waiting = (central_mix || officer_mix) && !item->output;
+        bool needs_mix = closing || item->kind == OFFICER || item->kind == OFFICER_RADIO;
+        bool waiting = needs_mix && format && !item->output;
         if (waiting && !item->waiting_mix && signals->decision)
             signals->decision(&item->request, item->kind, now, "waiting-mix");
         item->waiting_mix = waiting;
+        if (closing && !waiting) {
+            if (item->advanced != now)
+                return "no-incident";
+            item->closing = true;
+            signals->last_incident = 0;
+        }
     }
-    if (waiting_field || incident || !requires_incident || central_mix)
-        return NULL;
-    if (item->kind == CENTRAL && !item->confirmed && !item->closing && signals->last_incident &&
-        now - signals->last_incident <= INCIDENT_END_MS && now - item->loaded <= INCIDENT_END_MS &&
-        item->advanced == now) {
-        item->closing = true;
-        signals->last_incident = 0;
-    }
-    if ((!item->confirmed && !item->closing) || item->displaced || now - item->advanced >= STALL_MS)
-        return "no-incident";
     return NULL;
 }
 
@@ -286,7 +292,7 @@ static void find_channels(Signals *signals, const Playback *player, Report repor
     }
 }
 
-static void show(Signals *signals, Transmission *item, uint64_t now, uint32_t position, bool incident, Report report)
+static void show(Signals *signals, Transmission *item, uint64_t now, uint32_t position, Report report)
 {
     if (item->shown && (!item->playing || item->confirmed))
         return;
@@ -301,7 +307,6 @@ static void show(Signals *signals, Transmission *item, uint64_t now, uint32_t po
     if (signals->decision)
         signals->decision(&request, item->kind, now,
                           item->kind == OFFICER ? "officer-channel" : item->closing ? "incident-end" :
-                          !incident && item->kind == CENTRAL && item->output ? "mixed-output" :
                           item->estimated ? "estimated" : "playing");
     if (report)
         report("[ViceSubNative] dispatch t=%llu asset=audio_%llx_%08x lookups=%u order=%llu channel=%u "
@@ -481,12 +486,12 @@ void signals_dispatch(Signals *signals, Playback *player, Catalog *catalog, bool
         if (item->displaced && signals->decision)
             signals->decision(&item->request, item->kind, now, "displaced");
         if (!item->displaced && item->position >= player->delay)
-            show(signals, item, now, item->position - player->delay, incident, report);
+            show(signals, item, now, item->position - player->delay, report);
     }
     if (!count && !used && fallback) {
         uint32_t position = (uint32_t)(now - fallback->start) - player->delay;
         samples[used++] = (DispatchSample){.id = fallback->order, .address = fallback->request.address, .position = position};
-        show(signals, fallback, now, position, incident, report);
+        show(signals, fallback, now, position, report);
     }
     playback_dispatch(player, catalog, samples, used);
 }

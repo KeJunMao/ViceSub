@@ -1247,6 +1247,7 @@ static void trace_test(vise_host_api_v1 *api, vise_draw_api_v1 *draw)
     assert(locate(header, header + 4, 1) == 0);
     assert(observe(dispatch, 0, 0x55) == 2);
     prepare_channel(header);
+    wave_cursor[3] |= CURSOR_MIXED;
     wave_cursor[1] = 4800;
     expect_draws(draw, 1);
     wave_cursor[1] = 14400;
@@ -1306,7 +1307,7 @@ static void trace_test(vise_host_api_v1 *api, vise_draw_api_v1 *draw)
     assert(strstr(text, "stage=advanced stream=0000000f") && strstr(text, "state=no-station"));
     assert(strstr(text, "query=00000001 site=") && strstr(text, "fmt=000abb80") && strstr(text, "search=1"));
     assert(strstr(text, "match=empty-slot") && strstr(text, "match=unknown-bank") && strstr(text, "match=unknown-stem"));
-    assert(strstr(text, "reason=waiting-mix") && strstr(text, "reason=playing"));
+    assert(strstr(text, "reason=no-incident") && strstr(text, "reason=playing"));
     assert(strstr(text, "program=ambiguous") && strstr(text, "state=gap") && strstr(text, "state=ready"));
     assert(strstr(text, "expected=024 drawn=024") && strstr(text, "stop t="));
     assert(strstr(text, "observers speechBinding=1 speechSelection=1 radioMeters=12 requireIncident=1 speechMix=1"));
@@ -1864,6 +1865,15 @@ static void output_gate_test(void)
     Signals signals = {0};
     Request center = {.address = catalog.slots[0].address, .stage = BOUND};
     player.now = 2000;
+    cursor_format = 0x00097d00 | CURSOR_MIXED;
+    signals_receive(&signals, &catalog, center, player.now, NULL);
+    cursors[0] = 12;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    player.now += 11;
+    cursors[0] = 23;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(!signals.count && !signals.plays && !dispatch_count());
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
     cursor_format = 0x00097d00;
     signals_receive(&signals, &catalog, center, player.now, NULL);
     for (unsigned step = 1; step <= 6; ++step) {
@@ -1884,6 +1894,7 @@ static void output_gate_test(void)
         assert(dispatch_count() == (step == 6) && signals.count == 1);
     }
     assert(signals.plays == 1 && !signals.estimates && player.dispatch[0].sample.position == 600);
+    assert(signals.dispatch[0].closing && !signals.last_incident);
     cursors[0] = UINT32_MAX;
     signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
     assert(!dispatch_count() && !signals.count);
@@ -1901,7 +1912,7 @@ static void output_gate_test(void)
     signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
     assert(!signals.count && signals.plays == 1);
     cursors[0] = cursor_format = 0;
-    puts("Verified virtual channels, interrupted mix and late dispatch output without incident");
+    puts("Verified background dispatch suppression and mixed closing call after an incident");
 }
 
 static void dispatch_history_test(void)

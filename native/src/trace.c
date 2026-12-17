@@ -251,7 +251,7 @@ void trace_decision(const Request *request, enum Category kind, uint64_t now, co
         {"playing", L"播放已确认"}, {"estimated", L"按时间估算"}, {"no-incident", L"无警情，已过滤"},
         {"field-speech", L"人物已匹配，跳过重复字幕"}, {"officer-channel", L"通道补显，来源待核实"},
         {"tag-radio", L"警员无线电标签，等待播放"}, {"context-radio", L"警员通话语境，等待播放"},
-        {"waiting-mix", L"进度推进，等待混音输出"}, {"mixed-output", L"调度通道已输出，保留通话"},
+        {"waiting-mix", L"进度推进，等待混音输出"},
         {"incident-end", L"警情刚结束，保留收尾通话"},
         {"rescan", L"通道已变化，重新查找"},
         {"not-played", L"未确认播放，已超时"}, {"disabled", L"已关闭此类字幕"}, {"capacity", L"候选队列已满"},
