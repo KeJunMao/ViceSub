@@ -19,11 +19,17 @@ static int (*observe)(const void *, int, uint32_t);
 static int (*locate)(const uint32_t *, const uint32_t *, uint32_t);
 static uintptr_t (*current)(uintptr_t, uint32_t);
 static int (*bind_wave)(const uint8_t *, const void *);
+static int (*bind_speech)(const uint8_t *);
+static const uint32_t speech_bank[] = {0x54414441, 0xff020001, 4, 88, 0x0a8ac5ee, 0x16c9de6a,
+                                       0x1cf26ad1, 0x1ee1b464, 3, 4};
 static float distance = 20, other_distance = 5, position, duration;
 static uint32_t station, track, wanted, vehicle, entity_station;
 static bool talking = true, other_talking, wrong_voice, radio_on, started, retuning, failed_time;
 static bool third_talking, primary_is_officer;
 static bool law_vehicle, no_receiver, equipment_unavailable;
+static bool remote_officer, invalid_roster;
+static uint32_t remote_partial = 0x3e590fc0, remote_context = 0x062029f1;
+static unsigned roster_queries;
 typedef struct {
     uint32_t station, tuned;
     float distance;
@@ -35,7 +41,9 @@ static unsigned open_sets, destroyed_sets, volume_queries;
 static uint32_t requested_station;
 static char radio_tag;
 static unsigned officer_calls;
-static uint32_t primary_take = 1, other_take = 2;
+static uint32_t primary_take = 1, other_take = 2, primary_query;
+static uint32_t primary_partial = 0x3e590fc0;
+static SpeechDetails primary_details = {.tags = {0x12345678, 0xaabbccdd}, .tag_count = 2};
 static char tags[2];
 static bool officer_lanes[2];
 static uint32_t audio_memory[(0x0a9246e8 - 0x09aeb630 + 8) / 4];
@@ -76,6 +84,10 @@ static int original(const void *object, int index, uint32_t type)
 
 static int lookup(const uint32_t *header, const uint32_t *entries, uint32_t hash)
 {
+    if (header == speech_bank && entries == speech_bank + 4) {
+        assert((hash & STREAM_MASK) == speech_bank[5]);
+        return 1;
+    }
     assert(entries == header + 4 && (hash == 1 || hash == 2));
     return (int)hash - 1;
 }
@@ -86,6 +98,12 @@ static int bind_original(const uint8_t *sound, const void *bank)
     uint32_t stream;
     memcpy(&stream, sound + 0x124, sizeof stream);
     assert(locate(header, header + 4, stream) == (int)stream - 1);
+    return 1;
+}
+
+static int bind_speech_original(const uint8_t *sound)
+{
+    assert(sound && locate(speech_bank, speech_bank + 4, 0xb6c9de6a) == 1);
     return 1;
 }
 
@@ -121,15 +139,27 @@ static void prepare_wave(const uint32_t *header)
     assert(bind_wave(sound, header) == 1);
 }
 
-static uintptr_t playing(uintptr_t component, uint32_t flags)
+static uintptr_t playing(uintptr_t pointer_to_component, uint32_t flags)
 {
-    static uint8_t object[0x1d0], data[0xa30 + sizeof(Speech)];
+    static uint8_t object[0x2b0], data[0xa90];
+    uint32_t component = *(const uint32_t *)pointer_to_component;
     uintptr_t pointer = (uintptr_t)data;
-    assert((component == 21 || component == 23 || component == 25) && flags == 1);
-    Speech speech = {.voice = wrong_voice ? 99 : 0x9a7458e0, .partial = 0x3e590fc0,
+    assert((component == 21 || component == 23 || component == 25 || component == 27) && flags == 1);
+    Speech speech = {.voice = wrong_voice ? 99 : 0x9a7458e0,
+                     .partial = component == 27 ? remote_partial : component == 21 ? primary_partial : 0x3e590fc0,
+                     .query_hash = component == 21 ? primary_query : component == 27 ? 0xb6c9de6a : 0,
                      .take = component == 21 ? primary_take : component == 23 ? other_take : 2};
+    data[0x1c8] = component == 21 ? 42 : 43;
     memcpy(object + 0x1c8, &pointer, sizeof pointer);
-    memcpy(data + 0xa30, &speech, sizeof speech);
+    object[0x1f4] = component == 27 ? 5 : 1;
+    object[0x1fc] = 2;
+    object[0x200] = 1;
+    object[0x214] = 5;
+    object[0x2ac] = 0x12;
+    memcpy(object + 0x288, primary_details.tags, sizeof primary_details.tags);
+    object[0x298] = component == 23 ? 5 : component == 21 ? (uint8_t)primary_details.tag_count : 0;
+    memcpy(data + 0xa30, &speech, offsetof(Speech, serial));
+    data[0xa8d] = 8;
     return (uintptr_t)object;
 }
 
@@ -147,6 +177,11 @@ static vise_status_t hook(void *ctx, const vise_hook_desc_v1 *desc, vise_handle_
             return VISE_ERR_UNAVAILABLE;
         bind_wave = desc->detour;
         *desc->original = (void *)bind_original;
+    } else if (desc->target_rva == 0x043d29d0) {
+        if (skip_binding)
+            return VISE_ERR_UNAVAILABLE;
+        bind_speech = desc->detour;
+        *desc->original = (void *)bind_speech_original;
     } else {
         assert(desc->target_rva == 0x051dc3c0);
         current = desc->detour;
@@ -200,6 +235,21 @@ static vise_status_t invoke(void *ctx, uint64_t hash, vise_native_ctx_v1 *call)
     case 0xf05489edd8a5d1d3ULL:
         assert(open_sets && call->arg_count == 2 && call->args[1] == 91 && call->args[0] < 3);
         call->returns[0] = call->args[0] + 101;
+        break;
+    case 0x81699b9b6375d40cULL:
+        assert(open_sets && call->arg_count == 3 && call->args[0] == 11 && call->args[2] == 91);
+        ++roster_queries;
+        call->return_count = 0;
+        break;
+    case 0x539fe756aa0d1c8aULL:
+        assert(open_sets && call->arg_count == 1 && call->args[0] == 91);
+        call->returns[0] = invalid_roster ? 257 : 3;
+        break;
+    case 0xbf98232bc004eaacULL:
+        assert(open_sets && !invalid_roster && call->arg_count == 1 && call->args[0] >= 101 && call->args[0] <= 103);
+        call->return_count = 2;
+        call->returns[0] = call->args[0] == 101 ? 21 : 27;
+        call->returns[1] = call->returns[0] + 1;
         break;
     case 0xafe31a23e7fecc6dULL:
         assert(open_sets && call->arg_count == 1 && call->args[0] >= 101 && call->args[0] <= 103);
@@ -258,17 +308,33 @@ static vise_status_t invoke(void *ctx, uint64_t hash, vise_native_ctx_v1 *call)
             float third_distance = 65;
             memcpy((uint8_t *)call->returns + 8, &third_distance, sizeof third_distance);
         }
+        if (call->args[0] == 27) {
+            float remote_distance = 145;
+            memcpy((uint8_t *)call->returns + 8, &remote_distance, sizeof remote_distance);
+        }
         break;
     case 0xcc532654bf7ae433ULL:
-        call->returns[0] = call->args[0] == 21 && primary_is_officer;
+        call->returns[0] = call->args[0] == 21 ? primary_is_officer : call->args[0] >= 25 || other_take == 2;
+        break;
+    case 0x66f840526f8d374bULL:
+        call->returns[0] = 1;
+        break;
+    case 0x338f7b0b33655e72ULL:
+        call->returns[0] = 0;
         break;
     case 0xa05c61368d6f8dcaULL:
-        call->returns[0] = call->args[0] == 21 ? talking : call->args[0] == 23 ? other_talking : third_talking;
+        call->returns[0] = call->args[0] == 21 ? talking : call->args[0] == 23 ? other_talking :
+                           call->args[0] == 27 ? remote_officer : third_talking;
         break;
-    case 0x56c92433b5671dd7ULL:
-        assert(current(call->args[0], 1));
-        call->returns[0] = 0x062029f1;
+    case 0x56c92433b5671dd7ULL: {
+        uint32_t component[0x5c / 4] = {(uint32_t)call->args[0]};
+        component[0x50 / 4] = component[0x58 / 4] = call->args[0] == 27 ? 0x20 : 2;
+        component[0x54 / 4] = wave_cursor && wave_cursor[1] ? component[0x50 / 4] : 0;
+        assert(current((uintptr_t)component, 1));
+        call->returns[0] = call->args[0] == 27 ? remote_context :
+                           call->args[0] == 21 ? audio_context(primary_partial) : 0x062029f1;
         break;
+    }
     case 0xf6740262543acd06ULL:
         call->returns[0] = wanted;
         break;
@@ -519,11 +585,12 @@ static void speaker_test(vise_draw_api_v1 *draw)
     talking = other_talking = false;
     expect_draws(draw, 0);
     primary_take = other_take = 2;
+    primary_is_officer = true;
     talking = other_talking = true;
     expect_draws(draw, 0);
     expect_draws(draw, 1);
     assert(tags[PRIMARY] == 'A' && tags[SECONDARY] == 'B');
-    talking = other_talking = false;
+    primary_is_officer = talking = other_talking = false;
     tick(NULL, 12.5);
     primary_take = 1;
     other_take = 7;
@@ -543,10 +610,20 @@ static void officer_test(vise_draw_api_v1 *draw)
     primary_take = 2;
     talking = true;
     expect_draws(draw, 0);
+    expect_draws(draw, 0);
+    distance = 5;
+    expect_draws(draw, 1);
+    assert(!officer_lanes[PRIMARY]);
+    talking = false;
+    expect_draws(draw, 0);
+    primary_is_officer = talking = true;
+    distance = 38.9f;
+    expect_draws(draw, 0);
     expect_draws(draw, 1);
     assert(officer_lanes[PRIMARY] && tags[PRIMARY] == 'A');
     unsigned changes = dialogue_changes;
     distance = 14.9f;
+    primary_details.tag_count = 0;
     primary_take = 17;
     expect_draws(draw, 0);
     expect_draws(draw, 1);
@@ -560,6 +637,13 @@ static void officer_test(vise_draw_api_v1 *draw)
     expect_draws(draw, 2);
     assert(officer_lanes[PRIMARY] && tags[PRIMARY] == 'B');
     talking = other_talking = false;
+    expect_draws(draw, 0);
+    primary_details.tag_count = 2;
+    talking = true;
+    expect_draws(draw, 0);
+    expect_draws(draw, 1);
+    assert(dialogue_changes == changes + 2 && officer_calls == 1 && officer_lanes[PRIMARY]);
+    talking = false;
     expect_draws(draw, 0);
     primary_is_officer = true;
     primary_take = 1;
@@ -774,6 +858,88 @@ static void receiver_test(vise_draw_api_v1 *draw)
     expect_draws(draw, 0);
     assert(!volume_queries);
     puts("Verified closest powered radio, tuned station, distance, stale clock, car priority and cleanup");
+}
+
+static void prepare_speech(uint8_t *sound, uint32_t partial)
+{
+    static const uint8_t definition[] = {4, 1, 2, 3, 4};
+    uintptr_t pointer = (uintptr_t)definition;
+    uint16_t pair[] = {8, 1}, channel = 37, no_parent = UINT16_MAX;
+    uint32_t voice = 0x9a7458e0;
+    memcpy(sound + 0x18, &pointer, sizeof pointer);
+    sound[0x78] = 42;
+    sound[0x7f] = 0xa3;
+    memcpy(sound + 0xe0, &no_parent, sizeof no_parent);
+    memcpy(sound + 0x108, pair, sizeof pair);
+    memcpy(sound + 0x10c, &voice, sizeof voice);
+    memcpy(sound + 0x110, &partial, sizeof partial);
+    memcpy(sound + 0x126, &channel, sizeof channel);
+    prepare_channel(speech_bank);
+    wave_cursor[3] |= CURSOR_MIXED;
+    memcpy(wave_objects[channel] + 0x68, pair, sizeof pair);
+}
+
+static void tagged_speech_test(vise_draw_api_v1 *draw, unsigned other)
+{
+    uint8_t sound[0x130] = {0};
+    SpeechDetails saved = primary_details;
+    unsigned changes = dialogue_changes, calls = officer_calls, plays = cursor_lines;
+    primary_partial = 0xd5280a3d;
+    primary_query = 0xb6c9de6a;
+    primary_take = 2;
+    primary_is_officer = talking = true;
+    distance = 28.0f;
+    prepare_speech(sound, primary_partial);
+    assert(bind_speech(sound) == 1);
+    primary_details = (SpeechDetails){.tags = {0xb6435a42, 0x46fe912e}, .tag_count = 2};
+    expect_draws(draw, other);
+    wave_cursor[3] &= ~CURSOR_MIXED;
+    wave_cursor[1] = 4800;
+    expect_draws(draw, other);
+    wave_cursor[1] = 9600;
+    expect_draws(draw, other);
+    wave_cursor[3] |= CURSOR_MIXED;
+    wave_cursor[1] = 14400;
+    expect_draws(draw, other);
+    primary_details.tag_count = 5;
+    wave_cursor[1] = 19200;
+    expect_draws(draw, other + 1);
+    assert(officer_calls == calls + 1 && cursor_lines == plays + 1 && dialogue_changes == changes);
+    char speaker = radio_tag;
+    talking = false;
+    wave_cursor[1] = UINT32_MAX;
+    expect_draws(draw, other);
+    primary_details = (SpeechDetails){.tags = {0x46fe912e, 0xb6435a42}, .tag_count = 1};
+    talking = true;
+    assert(bind_speech(sound) == 1);
+    wave_cursor[1] = 4800;
+    expect_draws(draw, other);
+    wave_cursor[1] = 9600;
+    expect_draws(draw, other);
+    wave_cursor[1] = 14400;
+    expect_draws(draw, other + 1);
+    assert(dialogue_changes == changes + 1 && officer_calls == calls + 1 && tags[PRIMARY] == speaker);
+    talking = false;
+    wave_cursor[1] = UINT32_MAX;
+    expect_draws(draw, other);
+    primary_details.tag_count = 0;
+    talking = true;
+    assert(bind_speech(sound) == 1);
+    wave_cursor[1] = 4800;
+    expect_draws(draw, other);
+    primary_details.tag_count = 2;
+    wave_cursor[1] = 9600;
+    expect_draws(draw, other + 1);
+    assert(dialogue_changes == changes + 1 && officer_calls == calls + 2 && cursor_lines == plays + 2);
+    assert(radio_tag == speaker);
+    talking = primary_is_officer = false;
+    wave_cursor[1] = UINT32_MAX;
+    expect_draws(draw, other);
+    primary_details = saved;
+    primary_partial = 0x3e590fc0;
+    primary_query = 0;
+    primary_take = 1;
+    puts("Verified nearby officer radio tags, mixed output, field reuse, late tags and shared speaker letter");
 }
 
 static void plugin_test(void)
@@ -1001,6 +1167,7 @@ static void plugin_test(void)
     expect_draws(&draw, 0);
     speaker_test(&draw);
     officer_test(&draw);
+    tagged_speech_test(&draw, 0);
     for (unsigned code = VK_F1; code <= VK_F24; ++code) {
         key(NULL, code, 1, 0);
         expect_draws(&draw, 0);
@@ -1057,6 +1224,7 @@ static void plugin_test(void)
 }
 
 static uint32_t cursors[1280];
+static uint32_t cursor_format;
 
 static unsigned dispatch_count(void)
 {
@@ -1066,13 +1234,14 @@ static unsigned dispatch_count(void)
     return count;
 }
 
-static enum CursorState read_cursor(const Request *request, uint32_t *milliseconds)
+static enum CursorState read_cursor(const Request *request, CursorSample *sample)
 {
     assert(request->stage == BOUND && request->channel < sizeof cursors / sizeof *cursors);
-    *milliseconds = cursors[request->channel];
-    if (*milliseconds == UINT32_MAX)
+    sample->position = cursors[request->channel];
+    sample->format = cursor_format;
+    if (sample->position == UINT32_MAX)
         return CURSOR_FINISHED;
-    return *milliseconds ? CURSOR_RUNNING : CURSOR_IDLE;
+    return sample->position ? CURSOR_RUNNING : CURSOR_IDLE;
 }
 
 static bool pool_readable;
@@ -1210,7 +1379,324 @@ static void incident_timing_test(void)
     player.now += 50;
     signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
     assert(!signals.count && !dispatch_count() && signals.plays == 1);
+    signals.allow_unflagged = true;
+    signals_receive(&signals, &catalog, request, player.now, NULL);
+    cursors[0] = 20;
+    player.now += 100;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(!dispatch_count());
+    cursors[0] = 70;
+    player.now += 50;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(dispatch_count() == 1 && signals.plays == 2 && !signals.estimates);
+    cursors[0] = UINT32_MAX;
+    player.now += 50;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(!signals.count && !dispatch_count());
     cursors[0] = 0;
+}
+
+static void incident_end_test(void)
+{
+    Signals signals = {0};
+    Request center = {.address = catalog.slots[0].address, .stage = BOUND};
+    Request another = {.address = catalog.slots[6].address, .stage = BOUND, .channel = 1};
+    Request air = {.address = catalog.slots[1].address, .stage = BOUND, .channel = 2};
+    for (unsigned repeat = 0; repeat < 7; ++repeat) {
+        player.now = 10 + repeat * 6000;
+        signals_receive(&signals, &catalog, center, player.now, NULL);
+        cursors[0] = 20;
+        signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+        player.now += 100;
+        cursors[0] = 120;
+        signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+        assert(!signals.count && !signals.plays && !dispatch_count());
+    }
+    player.now = 40000;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    player.now += 60;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    signals_receive(&signals, &catalog, air, player.now, NULL);
+    signals_receive(&signals, &catalog, center, player.now, NULL);
+    signals_receive(&signals, &catalog, another, player.now, NULL);
+    player.delay = 900;
+    player.now += 230;
+    cursors[0] = cursors[1] = cursors[2] = 35;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(!dispatch_count() && signals.count == 3);
+    player.now += 34;
+    cursors[0] = cursors[1] = cursors[2] = 69;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(!dispatch_count() && signals.count == 1 && signals.dispatch[0].closing);
+    for (unsigned interval = 0; interval < 10; ++interval) {
+        player.now += 100;
+        cursors[0] += 100;
+        signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    }
+    assert(signals.plays == 1 && dispatch_count() == 1 && player.dispatch[0].sample.address == center.address);
+    player.delay = 0;
+    cursors[0] = UINT32_MAX;
+    player.now += 100;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(!signals.count && !dispatch_count());
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    player.now += 700;
+    signals_receive(&signals, &catalog, center, player.now, NULL);
+    cursors[0] = 35;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    player.now += 51;
+    cursors[0] = 86;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(!signals.count && !dispatch_count() && signals.plays == 1 && !signals.estimates);
+    cursors[0] = cursors[1] = cursors[2] = 0;
+    puts("Verified idle dispatch suppression and single closing call after an active incident");
+}
+
+static void output_gate_test(void)
+{
+    Signals signals = {0};
+    Request center = {.address = catalog.slots[0].address, .stage = BOUND};
+    player.now = 2000;
+    cursor_format = 0x00097d00;
+    signals_receive(&signals, &catalog, center, player.now, NULL);
+    for (unsigned step = 1; step <= 6; ++step) {
+        if (step == 4) {
+            player.now += 20;
+            cursors[0] = cursor_format = 0;
+            signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+            assert(signals.count == 1 && signals.dispatch[0].waiting_mix && !dispatch_count());
+            cursor_format = 0x00097d00;
+        }
+        player.now += 100;
+        cursors[0] = step * 100;
+        if (step == 3 || step >= 5)
+            cursor_format |= CURSOR_MIXED;
+        else
+            cursor_format &= ~CURSOR_MIXED;
+        signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+        assert(dispatch_count() == (step == 6) && signals.count == 1);
+    }
+    assert(signals.plays == 1 && !signals.estimates && player.dispatch[0].sample.position == 600);
+    cursors[0] = UINT32_MAX;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(!dispatch_count() && !signals.count);
+    Request officer = {.address = catalog.slots[3].address, .stage = BOUND};
+    signals_receive(&signals, &catalog, officer, player.now, NULL);
+    cursor_format = 0x0009bb80;
+    for (unsigned step = 1; step <= 4; ++step) {
+        player.now += 100;
+        cursors[0] = step * 100;
+        signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+        assert(!dispatch_count());
+    }
+    assert(signals.count && signals.dispatch[0].waiting_mix);
+    cursors[0] = UINT32_MAX;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(!signals.count && signals.plays == 1);
+    cursors[0] = cursor_format = 0;
+    puts("Verified virtual channels, interrupted mix and late dispatch output without incident");
+}
+
+static enum CursorState read_detached(const Request *request, CursorSample *sample)
+{
+    assert(request->stage == BOUND && request->channel == 0 && !sample->position);
+    return CURSOR_DETACHED;
+}
+
+static void binding_recovery_test(void)
+{
+    Signals signals = {.find_channels = find_test_channels};
+    Request request = {.stage = BOUND, .address = catalog.slots[0].address, .channel = 0};
+    pool_readable = true;
+    player.now = 1000;
+    signals_receive(&signals, &catalog, request, player.now, NULL);
+    signals_dispatch(&signals, &player, &catalog, true, read_detached, NULL);
+    assert(signals.count == 1 && signals.dispatch[0].request.stage == BOUND);
+    player.now += 40;
+    signals_dispatch(&signals, &player, &catalog, true, read_detached, NULL);
+    assert(signals.count == 1 && signals.dispatch[0].request.stage == DATA);
+    cursors[0] = 12;
+    player.now += 40;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    assert(signals.dispatch[0].sampled && !dispatch_count());
+    request.channel = 1;
+    player.now += 40;
+    signals_receive(&signals, &catalog, request, player.now, NULL);
+    cursors[1] = 55;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    assert(signals.count == 1 && !dispatch_count() && !signals.dispatch[0].linked);
+    player.now += 40;
+    cursors[1] = 95;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    assert(dispatch_count() == 1 && player.dispatch[0].sample.position == 95 && !signals.estimates);
+    player.now += 40;
+    cursors[1] = UINT32_MAX;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    assert(!signals.count && !dispatch_count());
+    cursors[0] = cursors[1] = 0;
+}
+
+static void officer_channel_test(void)
+{
+    Signals signals = {.find_channels = find_test_channels, .allow_unflagged = true};
+    Request request = {.offset = 8192, .stream = 0x16c9de6a, .index = 1, .stage = DATA,
+                       .address = catalog.slots[3].address};
+    player.now = 1000;
+    signals_receive(&signals, &catalog, request, player.now, NULL);
+    pool_readable = false;
+    for (unsigned repeat = 0; repeat < 5; ++repeat) {
+        player.now += 100;
+        signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+        assert(!dispatch_count() && !signals.estimates);
+    }
+    pool_readable = true;
+    cursors[0] = 95;
+    player.now += 1300;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    cursors[0] = 196;
+    player.now += 101;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    assert(!dispatch_count());
+    cursors[0] = 266;
+    player.now += 70;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    assert(dispatch_count() == 1 && signals.plays == 1 && !signals.estimates);
+    Frame frame = playback_frame(&player, BILINGUAL);
+    assert(frame.lines[DISPATCH].kind == OFFICER && !strcmp(frame.lines[DISPATCH].zh, "等等"));
+    assert(!frame.lines[DISPATCH].speaker && player.dispatch[0].sample.position == 266);
+    player.field_speech[0] = (FieldSpeech){.address = request.address};
+    player.field_count = 1;
+    player.now += 70;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    assert(!signals.count && !dispatch_count());
+    signals_receive(&signals, &catalog, request, player.now, NULL);
+    player.now += 200;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    assert(!signals.count && !dispatch_count());
+    player.field_count = 0;
+    signals_receive(&signals, &catalog, request, player.now, NULL);
+    player.now += 200;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    cursors[0] = 485;
+    player.now += 200;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(!signals.count && !dispatch_count() && signals.plays == 1);
+    request.stage = BOUND;
+    signals.find_channels = NULL;
+    signals_receive(&signals, &catalog, request, player.now, NULL);
+    assert(signals.count == 1);
+    player.now += 100;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    assert(!dispatch_count());
+    request.voice = 0x9a7458e0;
+    request.query_hash = 0xb6c9de6a;
+    signals_receive(&signals, &catalog, request, player.now, NULL);
+    assert(signals.count == 1 && signals.dispatch[0].sampled && signals.dispatch[0].request.voice == request.voice);
+    cursors[0] += 100;
+    player.now += 100;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    assert(dispatch_count() == 1 && signals.plays == 2);
+    player.enabled &= ~(1u << OFFICER);
+    player.now += 100;
+    signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+    assert(!dispatch_count() && !signals.count);
+    player.enabled = UINT32_MAX;
+    cursors[0] = 0;
+}
+
+static void field_identity_test(void)
+{
+    uint32_t address = catalog.slots[3].address;
+    player.field_count = 3;
+    player.field_speech[0] = (FieldSpeech){.address = address, .voice = 11, .waiting = true};
+    player.field_speech[1] = (FieldSpeech){.address = address, .voice = 22};
+    player.field_speech[2] = (FieldSpeech){.address = address, .voice = 33, .waiting = true};
+    assert(playback_field(&player, address, 11) == &player.field_speech[0]);
+    assert(playback_field(&player, address, 22) == &player.field_speech[1]);
+    assert(playback_field(&player, address, 0) == &player.field_speech[1]);
+    assert(!playback_field(&player, address, 44));
+    assert(!playback_field(&player, catalog.slots[0].address, 11));
+    player.field_count = 0;
+    puts("Verified same recording across voices and active field speech before pending speakers");
+}
+
+static void officer_context_test(void)
+{
+    SpeechDetails details = {.tags = {0, UINT32_MAX, 0x46fe912e, 0xb6435a42}};
+    assert(signals_route(&details) == ROUTE_UNKNOWN);
+    details.tag_count = 2;
+    assert(signals_route(&details) == ROUTE_UNKNOWN);
+    details.tag_count = 3;
+    assert(signals_route(&details) == ROUTE_FIELD);
+    details.tag_count = 4;
+    assert(signals_route(&details) == ROUTE_RADIO);
+    details.tag_count = 5;
+    assert(signals_route(&details) == ROUTE_UNKNOWN);
+    assert(signals_role(OFFICER, ROUTE_RADIO, 0x46fe912e, false) == OFFICER_RADIO);
+    assert(signals_role(OFFICER, ROUTE_RADIO, 0x5cbf3999, true) == OFFICER_RADIO);
+    assert(signals_role(OFFICER, ROUTE_FIELD, 0x46fe912e, true) == OFFICER);
+    assert(signals_role(OFFICER_RADIO, ROUTE_FIELD, 0x2aafd627, true) == OFFICER);
+    assert(signals_role(NPC, ROUTE_RADIO, 0x46fe912e, false) == NPC);
+    assert(signals_role(CENTRAL, ROUTE_FIELD, 0x46fe912e, true) == CENTRAL);
+    assert(signals_role(OFFICER, ROUTE_UNKNOWN, 0x322c9088, false) == OFFICER_RADIO);
+    assert(signals_role(OFFICER, ROUTE_UNKNOWN, 0x2aafd627, false) == OFFICER_RADIO);
+    assert(signals_role(OFFICER, ROUTE_UNKNOWN, 0x46fe912e, false) == OFFICER);
+    assert(signals_role(OFFICER, ROUTE_UNKNOWN, 0x08c14493, false) == OFFICER);
+    assert(signals_role(OFFICER, ROUTE_UNKNOWN, 0x46fe912e, true) == OFFICER_RADIO);
+    assert(signals_role(OFFICER, ROUTE_UNKNOWN, 0x08c14493, true) == OFFICER_RADIO);
+    assert(signals_role(OFFICER, ROUTE_UNKNOWN, 0xea2f6186, true) == OFFICER);
+    assert(signals_role(NPC, ROUTE_UNKNOWN, 0x322c9088, true) == NPC);
+    Signals signals = {.find_channels = find_test_channels};
+    Request field = {.stage = DATA, .address = catalog.slots[3].address, .stream = 0x16c9de6a, .index = 1};
+    player.now = 1000;
+    signals_receive(&signals, &catalog, field, player.now, NULL);
+    field.stage = BOUND;
+    signals_receive(&signals, &catalog, field, player.now, NULL);
+    field.voice = 0x9a7458e0;
+    field.context = 0x322c9088;
+    field.query_hash = 0xb6c9de6a;
+    signals_receive(&signals, &catalog, field, player.now, NULL);
+    assert(signals.count == 1 && signals.dispatch[0].kind == OFFICER_RADIO);
+    cursor_format = 0x0019bb80;
+    cursors[0] = 110;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(!dispatch_count() && signals.dispatch[0].sampled);
+    field.context = 0x46fe912e;
+    player.now += 90;
+    signals_receive(&signals, &catalog, field, player.now, NULL);
+    assert(signals.count == 1 && signals.dispatch[0].kind == OFFICER && !signals.dispatch[0].sampled);
+    Request call = field;
+    call.voice = 0x1472cd9f;
+    call.channel = 1;
+    signals_receive(&signals, &catalog, call, player.now, NULL);
+    assert(signals.count == 2);
+    player.call_count = player.field_count = 1;
+    player.calls[0] = (OfficerCall){.id = ++player.next_dispatch, .start = player.now, .address = call.address,
+                                    .voice = call.voice, .tracked = true, .speaker = 'C'};
+    player.field_speech[0] = (FieldSpeech){.address = field.address, .voice = field.voice, .waiting = true};
+    for (unsigned step = 1; step <= 4; ++step) {
+        player.now += 100;
+        cursors[0] = cursors[1] = step * 100;
+        if (step == 2)
+            cursor_format &= ~CURSOR_MIXED;
+        else
+            cursor_format |= CURSOR_MIXED;
+        signals_dispatch(&signals, &player, &catalog, true, read_cursor, NULL);
+        assert(signals.count == 2 && signals.dispatch[0].kind == OFFICER &&
+               signals.dispatch[1].kind == OFFICER_RADIO);
+        assert(dispatch_count() == (step == 4));
+    }
+    assert(signals_output(signals.dispatch, player.now) && !signals_output(signals.dispatch, player.now + 180));
+    assert(player.dispatch[0].sample.speaker == 'C' && player.dispatch[0].sample.voice == call.voice);
+    player.call_count = 0;
+    player.field_speech[0].waiting = false;
+    cursors[1] = UINT32_MAX;
+    player.now += 50;
+    signals_dispatch(&signals, &player, &catalog, false, read_cursor, NULL);
+    assert(!signals.count && !dispatch_count() && signals.plays == 1);
+    player.field_count = 0;
+    cursors[0] = cursors[1] = cursor_format = 0;
+    puts("Verified context changes, distinct field and radio voices, mixed output and speaker identity");
 }
 
 static void officer_radio_test(void)
@@ -1218,7 +1704,7 @@ static void officer_radio_test(void)
     Signals signals = {.find_channels = find_test_channels};
     const Entry *entry = catalog_speech(&catalog, 0x9a7458e0, 0x1ee1b464);
     assert(entry == catalog.slots + 5 && entry->key >> 29 == OFFICER_RADIO);
-    assert(!playback_voice(&player, &catalog, PRIMARY, entry->address, 0, OFFICER));
+    assert(!playback_voice(&player, &catalog, PRIMARY, entry->address, 0, OFFICER_RADIO));
     Request request = {.address = entry->address};
     player.now = 100;
     signals_receive(&signals, &catalog, request, player.now, NULL);
@@ -1384,6 +1870,12 @@ static void playback_test(void)
     player.dual = true;
     dispatch_test();
     incident_timing_test();
+    incident_end_test();
+    output_gate_test();
+    binding_recovery_test();
+    officer_channel_test();
+    field_identity_test();
+    officer_context_test();
     officer_radio_test();
     fallback_test();
     uint32_t song = catalog_track(&catalog, 123);
@@ -1669,7 +2161,7 @@ static void replay_event(Signals *replay, const char *line, uint64_t time_ms)
         }
         assert(address != UINT32_MAX);
     }
-    signals_dispatch(replay, &player, &catalog, !filtered, read_cursor, NULL);
+    signals_dispatch(replay, &player, &catalog, playing, read_cursor, NULL);
     assert(linked.stage != BOUND && !replay->estimates && replay->plays == previous + playing);
     if (playing) {
         bool matched = false;

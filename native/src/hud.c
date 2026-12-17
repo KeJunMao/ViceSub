@@ -373,6 +373,8 @@ static void dispatch_stack(const vise_draw_api_v1 *draw, Geometry *geometry, Sce
         DispatchRow *row = rows + slot;
         unsigned lane = DISPATCH + slot;
         Caption *caption = scene->frame.lines + lane;
+        if (caption->kind == OFFICER)
+            caption->kind = OFFICER_RADIO;
         uint64_t id = scene->frame.dispatch_ids[slot];
         if (prepare(&layers[lane], caption, channel, scene->show_speakers)) {
             if (!id)

@@ -1,8 +1,6 @@
 #pragma once
 #include <vise.h>
-#include "playback.h"
-
-typedef void (*Report)(const char *, ...);
+#include "signals.h"
 
 typedef struct {
     uint64_t low, high;
@@ -22,4 +20,5 @@ typedef struct {
 bool world_radio(const vise_host_api_v1 *api, VehicleRadio *radio);
 NearbyRadio world_nearby_radio(const vise_host_api_v1 *api, uint64_t now, unsigned radius, Report report);
 bool world_incident(const vise_host_api_v1 *api);
-void world_sample(const vise_host_api_v1 *api, Playback *player, Catalog *catalog, unsigned radius, Report report);
+void world_sample(const vise_host_api_v1 *api, Playback *player, Catalog *catalog, unsigned radius,
+                  const Signals *signals, bool incident, Report report, Report diagnostic);

@@ -3,9 +3,8 @@
 #include <math.h>
 #include <string.h>
 #include "world.h"
-#include "audio.h"
 
-enum { NEARBY_LIMIT = 64, SPEAKER_LETTERS = 26, SPEAKER_IDLE_MS = 12000 };
+enum { SPEAKER_LETTERS = 26, SPEAKER_IDLE_MS = 12000, ROSTER_MS = 350 };
 
 typedef struct {
     uint64_t low, high;
@@ -18,11 +17,13 @@ typedef struct {
 typedef struct {
     Ped ped;
     uint32_t voice, stream, address;
+    SpeechDetails details;
     uint64_t start, end, call_id;
     enum Category kind;
+    enum OfficerRoute route;
     int lane;
     float distance;
-    bool talking, in_range, unresolved;
+    bool talking, in_range, unresolved, extended, channel_only;
 } Actor;
 
 typedef struct {
@@ -30,10 +31,11 @@ typedef struct {
     uint64_t until;
 } Speaker;
 
-static Actor actors[NEARBY_LIMIT];
+static Actor actors[ACTOR_LIMIT];
 static Speaker speakers[OFFICER + 1][SPEAKER_LETTERS];
 static unsigned count;
-static uint64_t refresh;
+static uint64_t last_scan;
+static bool extended_scan;
 
 static bool same(Ped first, Ped second)
 {
@@ -306,31 +308,78 @@ static unsigned nearby(const vise_host_api_v1 *api, Ped player, Ped *peds)
         ? (unsigned)length : 0;
 }
 
-static void scan(const vise_host_api_v1 *api, Ped player)
+static void add_actor(const vise_host_api_v1 *api, Actor *next, unsigned *used, Ped player, Ped ped, bool extended)
+{
+    if (*used == ACTOR_LIMIT || same(ped, player) || !(ped.low || ped.high))
+        return;
+    for (unsigned index = 0; index < *used; ++index)
+        if (same(next[index].ped, ped))
+            return;
+    if (!exists(api, ped) || !status(api, 0xd225b15a307e896eULL, ped) ||
+        (extended && status(api, 0xcc532654bf7ae433ULL, ped) != 1))
+        return;
+    unsigned prior = 0;
+    while (prior < count && !same(actors[prior].ped, ped))
+        ++prior;
+    next[*used] = prior < count ? actors[prior] : (Actor){.ped = ped};
+    next[*used].extended = extended;
+    ++*used;
+}
+
+static void scan(const vise_host_api_v1 *api, Ped player, bool extended, uint64_t now, Report diagnostic)
 {
     Ped peds[NEARBY_LIMIT];
     unsigned length = nearby(api, player, peds), used = 0;
-    Actor next[NEARBY_LIMIT];
-    for (unsigned index = 0; index < length; ++index) {
-        Ped ped = peds[index];
-        if (same(ped, player) || !exists(api, ped) || !status(api, 0xd225b15a307e896eULL, ped))
-            continue;
-        unsigned prior = 0;
-        while (prior < used && !same(next[prior].ped, ped))
-            ++prior;
-        if (prior < used)
-            continue;
-        prior = 0;
-        while (prior < count && !same(actors[prior].ped, ped))
-            ++prior;
-        next[used++] = prior < count ? actors[prior] : (Actor){.ped = ped};
+    Actor next[ACTOR_LIMIT];
+    for (unsigned index = 0; index < length; ++index)
+        add_actor(api, next, &used, player, peds[index], false);
+    unsigned local = used;
+    uint32_t set = extended ? create_set(api) : 0;
+    if (set) {
+        vise_native_ctx_v1 query = {.arg_count = 3, .args = {player.low, player.high, set}};
+        vise_native_ctx_v1 size = {.arg_count = 1, .args = {set}};
+        bool valid = invoke(api, 0x81699b9b6375d40cULL, &query, 0) &&
+                     invoke(api, 0x539fe756aa0d1c8aULL, &size, 1) && size.returns[0] <= OBJECT_LIMIT;
+        if (valid) {
+            for (unsigned index = 0; index < size.returns[0] && used < ACTOR_LIMIT; ++index)
+                add_actor(api, next, &used, player, indexed_entity(api, set, index, 0xbf98232bc004eaacULL), true);
+        }
+        destroy_set(api, set);
+        if (diagnostic)
+            diagnostic("officers t=%llu nearby=%u dispatched=%u extra=%u result=%s", now, local,
+                       (unsigned)size.returns[0], used - local, valid ? "ok" : "invalid");
+    } else if (extended && diagnostic) {
+        diagnostic("officers t=%llu nearby=%u result=unavailable", now, local);
     }
     memcpy(actors, next, used * sizeof *actors);
     count = used;
+    last_scan = now;
+    extended_scan = extended;
+}
+
+static const Transmission *bound_speech(const Signals *signals, const Speech *speech, uint32_t address)
+{
+    const Transmission *match = NULL;
+    for (unsigned index = 0; index < signals->count; ++index) {
+        const Transmission *item = signals->dispatch + index;
+        const Request *request = &item->request;
+        if ((item->kind != OFFICER && item->kind != OFFICER_RADIO) || request->stage != BOUND)
+            continue;
+        if (request->voice && speech->query_hash) {
+            if (request->query_hash != speech->query_hash || request->voice != speech->voice)
+                continue;
+        } else if (!playback_same_speech(request->address, request->voice, address, speech->voice)) {
+            continue;
+        }
+        if (match)
+            return NULL;
+        match = item;
+    }
+    return match;
 }
 
 static bool sample(const vise_host_api_v1 *api, Actor *actor, Point origin, Catalog *catalog,
-                   unsigned radius, uint64_t now, Report report)
+                   unsigned radius, uint64_t now, const Signals *signals, Report report, Report diagnostic)
 {
     Ped ped = actor->ped;
     Point point;
@@ -352,30 +401,79 @@ static bool sample(const vise_host_api_v1 *api, Actor *actor, Point origin, Cata
         return false;
     }
     actor->unresolved = false;
-    uint32_t stream = audio_stream(&speech);
+    uint32_t stream = speech.query_hash ? speech.query_hash & STREAM_MASK : audio_candidate(speech.partial, speech.take);
     bool changed = !actor->talking || actor->voice != speech.voice || actor->stream != stream;
-    if (changed) {
+    enum OfficerRoute route = signals_route(&speech.details);
+    if (!changed && route == ROUTE_UNKNOWN)
+        route = actor->route;
+    if (!changed && route != actor->route)
+        changed = signals_role(actor->kind, route, context, actor->extended) != actor->kind;
+    actor->route = route;
+    const Entry *entry = changed ? catalog_speech(catalog, speech.voice, stream) : NULL;
+    uint32_t address = changed ? (entry ? entry->address : UINT32_MAX) : actor->address;
+    const Transmission *bound = bound_speech(signals, &speech, address);
+    if (changed || (bound && actor->address != bound->request.address)) {
+        if (!changed && diagnostic)
+            entry = catalog_speech(catalog, speech.voice, stream);
         actor->start = now;
         actor->end = 0;
         actor->call_id = 0;
         actor->lane = -1;
         actor->voice = speech.voice;
         actor->stream = stream;
-        const Entry *entry = catalog_speech(catalog, speech.voice, stream);
-        actor->address = entry ? entry->address : UINT32_MAX;
-        actor->kind = entry ? entry->key >> 29 : NPC;
-        if (entry && actor->kind == NPC && status(api, 0xcc532654bf7ae433ULL, ped) == 1)
-            actor->kind = OFFICER;
+        actor->address = bound ? bound->request.address : address;
+        actor->kind = bound ? bound->kind : entry ? entry->key >> 29 : NPC;
+        vise_native_ctx_v1 check = {.arg_count = 2, .args = {ped.low, ped.high}};
+        int cop = invoke(api, 0xcc532654bf7ae433ULL, &check, 1) && check.returns[0] <= 1
+            ? (int)check.returns[0] : -1;
+        if (cop >= 0 && (actor->kind == NPC || actor->kind == OFFICER || (!cop && actor->kind == OFFICER_RADIO)))
+            actor->kind = cop ? OFFICER : NPC;
+        enum Category role = signals_role(actor->kind, route, context, actor->extended);
+        actor->channel_only = (role == OFFICER || role == OFFICER_RADIO) &&
+                              (actor->extended || bound ||
+                               (role == OFFICER_RADIO && (route == ROUTE_RADIO || role != actor->kind)));
+        actor->kind = role;
+        if (diagnostic)
+            diagnostic("actor t=%llu stream=%08x voice=%08x context=%08x partial=%08x take=%u address=%08x "
+                       "cop=%d ambient=%u scripted=%u meters=%.1f library=%u serial=%08x query=%08x "
+                       "candidate=%08x source=%s alternate=%08x roster=%s bound=%d role=%u channelOnly=%d radioTag=%s",
+                       now, stream, speech.voice, context, speech.partial, speech.take, actor->address, cop,
+                       status(api, 0x66f840526f8d374bULL, ped), status(api, 0x338f7b0b33655e72ULL, ped),
+                       actor->distance, entry ? entry->key >> 29 : CATEGORY_COUNT, speech.serial, speech.query_hash,
+                       audio_candidate(speech.partial, speech.take), speech.query_hash ? "game" : "derived", speech.alternate,
+                       actor->extended ? "dispatch" : "nearby", bound != NULL, actor->kind, actor->channel_only,
+                       route == ROUTE_UNKNOWN ? "unknown" : route == ROUTE_RADIO ? "1" : "0");
         actor->talking = true;
+        changed = true;
+    }
+    if (diagnostic && (changed || memcmp(&actor->details, &speech.details, sizeof actor->details))) {
+        const SpeechDetails *details = &speech.details;
+        diagnostic("actor-state t=%llu stream=%08x voice=%08x context=%08x query=%08x serial=%08x channel=%u "
+                   "speechType=%u mode=%u audibility=%u phase=%u flags=%08x modifiers=%08x "
+                   "allTypes=%08x playingTypes=%08x inclusiveTypes=%08x tagCount=%u tags=%08x,%08x,%08x,%08x",
+                   now, stream, speech.voice, context, speech.query_hash, speech.serial,
+                   bound ? bound->request.channel : UINT16_MAX, details->type, details->mode,
+                   details->audibility, details->phase, details->flags, details->modifiers,
+                   details->masks[0], details->masks[1], details->masks[2], details->tag_count,
+                   details->tags[0], details->tags[1], details->tags[2], details->tags[3]);
+        actor->details = speech.details;
     }
     in_range |= actor->kind == OFFICER || actor->kind == OFFICER_RADIO;
+    if (actor->kind == OFFICER && actor->channel_only && signals_output(bound, now)) {
+        actor->channel_only = false;
+        actor->start = bound->start;
+        changed = true;
+    }
     if (report && (changed || actor->in_range != in_range))
-        report("[ViceSubNative] speech t=%llu voice=%08x context=%08x take=%u stream=%08x meters=%.1f result=%s",
+        report("[ViceSubNative] speech t=%llu voice=%08x context=%08x take=%u stream=%08x meters=%.1f result=%s "
+               "partial=%08x address=%08x",
                now, speech.voice, context, speech.take, stream, actor->distance,
                !in_range ? "distant" : actor->address == UINT32_MAX ? "no-caption" :
-               actor->kind == OFFICER_RADIO ? "officer-radio" : "candidate");
+               actor->kind == OFFICER_RADIO ? "officer-radio" :
+               actor->kind == OFFICER && actor->channel_only ? "awaiting-output" : "candidate", speech.partial, actor->address);
     actor->in_range = in_range;
-    return in_range && actor->address != UINT32_MAX && (!actor->end || now < actor->end);
+    return in_range && actor->address != UINT32_MAX && !(actor->kind == OFFICER && actor->channel_only) &&
+           (!actor->end || now < actor->end);
 }
 
 static void fill_lane(Playback *player, Catalog *catalog, Actor **waiting, unsigned length,
@@ -417,7 +515,7 @@ static void officer_call(Playback *player, Actor *actor, Report report)
     if (!actor->call_id) {
         for (unsigned slot = 0; slot < DISPATCH_ROWS; ++slot) {
             DispatchSample sample = player->dispatch[slot].sample;
-            if (sample.id && sample.address == actor->address)
+            if (sample.id && playback_same_speech(sample.address, sample.voice, actor->address, actor->voice))
                 actor->call_id = sample.id;
         }
         if (!actor->call_id)
@@ -436,34 +534,52 @@ static void officer_call(Playback *player, Actor *actor, Report report)
     for (unsigned slot = player->call_count - 1; slot > index; --slot)
         player->calls[slot] = player->calls[slot - 1];
     player->calls[index] = (OfficerCall){.id = actor->call_id, .start = actor->start,
-                                        .address = actor->address, .speaker = speaker};
+                                        .address = actor->address, .voice = actor->voice,
+                                        .speaker = speaker, .tracked = actor->channel_only,
+                                        .tagged = actor->route == ROUTE_RADIO};
 }
 
-void world_sample(const vise_host_api_v1 *api, Playback *player, Catalog *catalog, unsigned radius, Report report)
+void world_sample(const vise_host_api_v1 *api, Playback *player, Catalog *catalog, unsigned radius,
+                  const Signals *signals, bool incident, Report report, Report diagnostic)
 {
+    bool extended = incident && (player->enabled & (1u << OFFICER));
+    bool new_binding = false;
+    for (unsigned index = 0; index < signals->count; ++index) {
+        const Transmission *item = signals->dispatch + index;
+        if ((item->kind == OFFICER || item->kind == OFFICER_RADIO) &&
+            item->request.stage == BOUND && (player->enabled & (1u << item->kind))) {
+            extended = true;
+            new_binding |= item->bound > last_scan;
+        }
+    }
     uint64_t tracked[DISPATCH_ROWS];
     unsigned tracked_count = 0;
     for (unsigned slot = 0; slot < player->call_count; ++slot)
         if (player->calls[slot].tracked)
             tracked[tracked_count++] = player->calls[slot].id;
     player->call_count = 0;
+    player->field_count = 0;
     Ped subject = player_ped(api);
     Point origin;
     if (!exists(api, subject) || !coordinates(api, subject, &origin)) {
         count = 0;
-        refresh = 0;
+        last_scan = 0;
+        extended_scan = false;
         memset(speakers, 0, sizeof speakers);
-    } else if (player->now >= refresh) {
-        scan(api, subject);
-        refresh = player->now + 350;
+    } else if (!last_scan || player->now - last_scan >= ROSTER_MS || (extended && !extended_scan) || new_binding) {
+        scan(api, subject, extended, player->now, diagnostic);
     }
-    Actor *selected[2] = {0}, *waiting[NEARBY_LIMIT];
+    Actor *selected[2] = {0}, *waiting[ACTOR_LIMIT];
     unsigned length = 0, officers = 0;
     int lanes = player->dual ? 2 : 1;
     for (unsigned index = 0; index < count; ++index) {
         Actor *actor = actors + index;
-        if (!sample(api, actor, origin, catalog, radius, player->now, report) ||
-            !(player->enabled & (1u << actor->kind))) {
+        bool eligible = sample(api, actor, origin, catalog, radius, player->now, signals, report, diagnostic);
+        if (actor->talking && actor->address != UINT32_MAX && (actor->kind == NPC || actor->kind == OFFICER))
+            player->field_speech[player->field_count++] =
+                (FieldSpeech){.address = actor->address, .voice = actor->voice,
+                              .waiting = actor->kind == OFFICER && actor->channel_only};
+        if (!eligible || !(player->enabled & (1u << actor->kind))) {
             actor->lane = -1;
             continue;
         }
@@ -473,7 +589,8 @@ void world_sample(const vise_host_api_v1 *api, Playback *player, Catalog *catalo
         }
         if (actor->kind != NPC && actor->kind != OFFICER)
             continue;
-        officers += actor->kind == OFFICER;
+        if (actor->kind == OFFICER)
+            ++officers;
         if (actor->lane >= 0 && actor->lane < lanes) {
             selected[actor->lane] = actor;
         } else {

@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
-#include "signals.h"
+#include "world.h"
 #include "hud.h"
 #include "profile.h"
 
@@ -309,12 +309,15 @@ static void VISE_CALL tick(void *user, double seconds)
             log_message("[ViceSubNative] data t=%llu stage=%u asset=audio_%llx_%08x index=%u address=%08x",
                         player.now, event.stage, event.offset, event.stream, event.index, event.address);
     }
+    static bool observed_incident;
+    if (signals.count || player.now >= next_track)
+        observed_incident = world_incident(&host);
     if (player.now >= next_speech && (player.enabled & ((1u << NPC) | (1u << OFFICER)))) {
         next_speech = player.now + 80;
-        world_sample(&host, &player, &catalog, radius, log_message);
+        world_sample(&host, &player, &catalog, radius, &signals, observed_incident,
+                     log_message, NULL);
     }
-    bool incident = !signals.count || !require_incident || world_incident(&host);
-    signals_dispatch(&signals, &player, &catalog, incident, audio_cursor, log_message);
+    signals_dispatch(&signals, &player, &catalog, observed_incident, audio_cursor, log_message);
     if (player.now >= next_track && (player.enabled & ((1u << MUSIC) | (1u << RADIO)))) {
         next_track = player.now + 90;
         sync_radio();
@@ -324,10 +327,10 @@ static void VISE_CALL tick(void *user, double seconds)
         AudioStats stats = audio_stats();
         log_message("[ViceSubNative] totals data=%u indexed=%u dropped=%u bindCalls=%u succeeded=%u "
                     "located=%u bindIndexed=%u bound=%u searches=%u linked=%u unavailable=%u ambiguous=%u "
-                    "estimated=%u playing=%u expired=%u",
+                    "estimated=%u playing=%u expired=%u speechCalls=%u speechBound=%u",
                     requests, matched, dropped, stats.calls, stats.succeeded, stats.located, stats.indexed,
                     stats.bound, stats.searches, stats.linked, stats.unavailable, stats.ambiguous,
-                    signals.estimates, signals.plays, signals.expired);
+                    signals.estimates, signals.plays, signals.expired, stats.speech_calls, stats.speech_bound);
     }
     Frame live = playback_frame(&player, BILINGUAL);
     input(&live);
@@ -344,7 +347,7 @@ static void VISE_CALL tick(void *user, double seconds)
         scene.edit = editor.view;
         scene.frame = editor.frozen;
     } else if (visible) {
-        scene.animate_dispatch = incident || player.call_count;
+        scene.animate_dispatch = !signals.count || observed_incident || player.call_count;
         for (unsigned slot = 0; slot < DISPATCH_ROWS; ++slot)
             scene.animate_dispatch |= live.dispatch_ids[slot] != 0;
         scene.frame = live;
@@ -379,6 +382,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *api, vise_plugin_info_v1 *info)
     radius = option(L"DialogueMeters", 12, 1, 30);
     radio_radius = option(L"RadioMeters", 12, 0, 30);
     require_incident = option(L"RequireIncident", 1, 0, 1);
+    signals.allow_unflagged = !require_incident;
     signals.radio_source = UINT32_MAX;
     signals.find_channels = audio_find;
     player.delay = option(L"DelayMs", 0, 0, 3000);

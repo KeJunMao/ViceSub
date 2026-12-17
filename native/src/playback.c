@@ -1,6 +1,25 @@
 #include "playback.h"
 #include <string.h>
 
+bool playback_same_speech(uint32_t address, uint32_t voice, uint32_t other_address, uint32_t other_voice)
+{
+    return address == other_address && (!voice || !other_voice || voice == other_voice);
+}
+
+const FieldSpeech *playback_field(const Playback *player, uint32_t address, uint32_t voice)
+{
+    const FieldSpeech *pending = NULL;
+    for (unsigned index = 0; index < player->field_count; ++index) {
+        const FieldSpeech *field = player->field_speech + index;
+        if (!playback_same_speech(field->address, field->voice, address, voice))
+            continue;
+        if (!field->waiting)
+            return field;
+        pending = field;
+    }
+    return pending;
+}
+
 bool playback_voice(Playback *player, Catalog *catalog, unsigned slot, uint32_t address, uint64_t start, enum Category role)
 {
     if (slot > SECONDARY || (slot == SECONDARY && !player->dual))
@@ -11,7 +30,7 @@ bool playback_voice(Playback *player, Catalog *catalog, unsigned slot, uint32_t 
     if (address == UINT32_MAX || !catalog_read(catalog, address, &voice->recording))
         return false;
     if ((role != NPC && role != OFFICER) || !(player->enabled & (1u << role)) ||
-        (voice->recording.kind != role && !(voice->recording.kind == NPC && role == OFFICER)))
+        (voice->recording.kind != NPC && voice->recording.kind != OFFICER && voice->recording.kind != OFFICER_RADIO))
         return false;
     voice->recording.kind = role;
     voice->start = start;
@@ -50,7 +69,7 @@ void playback_dispatch(Playback *player, Catalog *catalog, const DispatchSample 
             if (voice->sample.id)
                 continue;
             select_recording(&voice->recording, catalog, samples[index].address);
-            if (voice->recording.count && voice->recording.kind >= CENTRAL && voice->recording.kind <= OFFICER_RADIO)
+            if (voice->recording.count && voice->recording.kind >= OFFICER && voice->recording.kind <= OFFICER_RADIO)
                 voice->sample = samples[index];
             break;
         }

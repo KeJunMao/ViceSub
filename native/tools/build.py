@@ -57,7 +57,7 @@ def build(sdk, test, audio, log):
         subprocess.run([sys.executable, "tests/fixture.py"], cwd=ROOT, check=True)
         compile_binary(sdk, ["tests/bridge.c"], BUILD / "vise_core.dll", shared=True, testing=True)
         compile_binary(sdk, ["tests/check.c", "src/catalog.c", "src/playback.c", "src/hud.c", "src/signals.c",
-                             "src/editor.c", "src/panel.c", "src/profile.c"],
+                             "src/editor.c", "src/panel.c", "src/profile.c", "src/audio.c"],
                        BUILD / "check.exe", testing=True)
         command = [str(BUILD / "check.exe")]
         if audio:
