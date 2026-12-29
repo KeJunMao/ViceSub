@@ -28,3 +28,5 @@
 [原生版说明](native/README.md) · [桌面版说明](desktop/README.md) · [问题反馈](https://github.com/KeJunMao/ViceSub/issues) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
 
 ViceSub 是独立开发的社区项目，代码采用 [GPL-3.0-only](LICENSE)。游戏、商标和第三方字幕资源归各自权利人所有。详见[第三方声明](native/NOTICE.md)。
+
+[![Listed on Awesome NSGo](https://awesomensgo.dev/badge.svg)](https://awesomensgo.dev/apps/vicesub)
