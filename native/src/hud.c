@@ -88,11 +88,30 @@ static bool create_surface(void)
     return true;
 }
 
-static int draw_line(const char *text, unsigned font, int bottom, int *width, bool measure)
+static bool bilingual(unsigned language)
 {
-    wchar_t line[MAX_TEXT + 64];
-    if (!text[0] ||
-        !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, line, MAX_TEXT + 64))
+    return language == BILINGUAL || language == TRADITIONAL_BILINGUAL;
+}
+
+static void decode_line(const char *text, wchar_t *line, bool traditional)
+{
+    enum { CAPACITY = MAX_TEXT + 64 };
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, line, CAPACITY)) {
+        line[0] = 0;
+        return;
+    }
+    if (traditional) {
+        wchar_t converted[CAPACITY];
+        int length = LCMapStringEx(L"zh-CN", LCMAP_TRADITIONAL_CHINESE, line, -1,
+                                   converted, CAPACITY, NULL, NULL, 0);
+        if (length > 0)
+            memcpy(line, converted, (size_t)length * sizeof *line);
+    }
+}
+
+static int draw_line(wchar_t *line, unsigned font, int bottom, int *width, bool measure)
+{
+    if (!line[0])
         return bottom;
     SelectObject(context, fonts[font]);
     UINT flags = (wrap_width == CANVAS_WIDTH ? DT_CENTER : DT_LEFT) | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
@@ -194,10 +213,12 @@ const uint8_t *hud_rasterize(const Caption *caption, bool speakers)
     const char *main = caption->language == ORIGINAL || !caption->zh[0] ? caption->original : caption->zh;
     if (!main[0])
         main = caption->zh;
+    bool traditional = caption->language == TRADITIONAL || caption->language == TRADITIONAL_BILINGUAL;
     char label[64] = {0};
     if (speakers && (unsigned)caption->kind <= OFFICER_RADIO) {
         bool original = caption->language == ORIGINAL;
-        const char *name = original ? english[caption->kind] : labels[caption->kind];
+        static const char *hant[] = {"路人", "警員", "調度中心", "空中調度", "航空無線電", "警員"};
+        const char *name = (original ? english : traditional ? hant : labels)[caption->kind];
         char suffix[8] = {0};
         if ((caption->kind <= OFFICER || caption->kind == OFFICER_RADIO) && caption->speaker)
             snprintf(suffix, sizeof suffix, caption->partner ? "%c/%c" : "%c", caption->speaker, caption->partner);
@@ -208,25 +229,29 @@ const uint8_t *hud_rasterize(const Caption *caption, bool speakers)
         snprintf(combined, sizeof combined, "%s%s", label, main);
         main = combined;
     }
-    bool both = caption->language == BILINGUAL && caption->zh[0] && caption->original[0]
+    bool both = bilingual(caption->language) && caption->zh[0] && caption->original[0]
         && strcmp(caption->zh, caption->original);
+    wchar_t primary[MAX_TEXT + 64], secondary_line[MAX_TEXT + 64];
+    decode_line(main, primary, traditional && caption->zh[0]);
+    if (both)
+        decode_line(caption->original, secondary_line, false);
     int bottom = CANVAS_HEIGHT - 8;
     unsigned font = 0;
     while (font < 6) {
         int width = 0;
-        int space = both ? draw_line(caption->original, font + 1, bottom, &width, true) - 2 : bottom;
-        if (draw_line(main, font, space, &width, true) >= 8)
+        int space = both ? draw_line(secondary_line, font + 1, bottom, &width, true) - 2 : bottom;
+        if (draw_line(primary, font, space, &width, true) >= 8)
             break;
         font += 3;
     }
     content_width = 0;
     if (both) {
         int width = 0;
-        if (draw_line(caption->original, font + 1, bottom, &width, true) < 70)
+        if (draw_line(secondary_line, font + 1, bottom, &width, true) < 70)
             both = false;
     }
-    int secondary = both ? draw_line(caption->original, font + 1, bottom, &content_width, false) : CANVAS_HEIGHT;
-    int top = draw_line(main, font, both ? secondary - 2 : bottom, &content_width, false);
+    int secondary = both ? draw_line(secondary_line, font + 1, bottom, &content_width, false) : CANVAS_HEIGHT;
+    int top = draw_line(primary, font, both ? secondary - 2 : bottom, &content_width, false);
     SIZE prefix = {0};
     if (*label) {
         wchar_t name[64];
@@ -480,7 +505,7 @@ static void dispatch_stack(const vise_draw_api_v1 *draw, Geometry *geometry, Sce
     float span = fminf(width * 0.32f, 660 * unit);
     Box block = {.width = widest, .height = bottom - gap};
     block.left = inside(width * channel->horizontal / 100 - span / 2, span, width);
-    float anchor = unit * (channel->language == BILINGUAL ? 46 : 29);
+    float anchor = unit * (bilingual(channel->language) ? 46 : 29);
     block.top = inside(height * channel->vertical / 100 - anchor, block.height, height);
     if (!editing && !place(geometry, &block, width * 0.025f))
         return;

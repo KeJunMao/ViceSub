@@ -50,7 +50,7 @@ void layout_read(Layout *layout, const wchar_t *path)
         item->vertical = read_int(path, section, L"Y", item->vertical, 0, 100);
         item->size = read_int(path, section, L"Size", item->size, 14, 48);
         item->opacity = read_int(path, section, L"Opacity", item->opacity, 0, 100);
-        item->language = read_int(path, section, L"Language", item->language, BILINGUAL, ORIGINAL);
+        item->language = read_int(path, section, L"Language", item->language, BILINGUAL, LANGUAGE_COUNT - 1);
         item->enabled = read_int(path, section, L"Enabled", item->enabled, 0, 1);
         wchar_t hex[16];
         if (GetPrivateProfileStringW(section, L"Color", L"", hex, 16, path) == 6 &&
@@ -174,7 +174,7 @@ static int choose(Editor *editor, int button)
     case TOGGLE: style->enabled = !style->enabled; break;
     case SMALLER: style->size = clamp(style->size - 1, 14, 48); break;
     case LARGER: style->size = clamp(style->size + 1, 14, 48); break;
-    case LANGUAGE: style->language = (style->language + 1) % 3; break;
+    case LANGUAGE: style->language = (style->language + 1) % LANGUAGE_COUNT; break;
     case RESET: *style = defaults.channels[view->group]; break;
     case CANCEL: return DISCARD_EDIT;
     case SAVE: return COMMIT_EDIT;

@@ -1,6 +1,6 @@
 # ViceSub Native
 
-在 GTA VI 离线单机中，为路人、警员、无线电、电台节目和歌曲显示简中、原文或双语字幕。通过 [VISE](https://github.com/letilav0/VISE) 读取游戏正在播放的语音与进度，在游戏画面内绘制字幕。游玩时无需桌面客户端、麦克风、音频指纹或网络。
+在 GTA VI 离线单机中，为路人、警员、无线电、电台节目和歌曲显示简中、繁中、原文或双语字幕。通过 [VISE](https://github.com/letilav0/VISE) 读取游戏正在播放的语音与进度，在游戏画面内绘制字幕。游玩时无需桌面客户端、麦克风、音频指纹或网络。
 
 **[下载 Windows x64 原生版](https://github.com/KeJunMao/ViceSub/releases?q=Native) · [首次安装](docs/install.md#首次安装) · [升级与回滚](docs/install.md#升级) · [字幕设置](docs/usage.md) · [桌面版](../desktop/README.md)**
 

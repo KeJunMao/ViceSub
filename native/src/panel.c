@@ -23,7 +23,7 @@ static void text(HDC context, Box box, const wchar_t *value, COLORREF color)
 void panel_render(HDC context, HFONT normal, HFONT strong, const EditorView *view, const Channel *style)
 {
     static const wchar_t *tabs[] = {L"人物对白", L"警用调度", L"电台节目", L"双语歌词"};
-    static const wchar_t *languages[] = {L"双语", L"简中", L"原文"};
+    static const wchar_t *languages[] = {L"双语", L"简中", L"原文", L"繁中", L"繁+原"};
     int saved = SaveDC(context);
     SelectObject(context, GetStockObject(DC_BRUSH));
     SelectObject(context, GetStockObject(NULL_PEN));

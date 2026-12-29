@@ -585,6 +585,8 @@ static void editor_test(vise_draw_api_v1 *draw)
     assert(leftover);
     fputs("stale", leftover);
     fclose(leftover);
+    editor.draft.channels[DIALOGUE].language = TRADITIONAL;
+    editor.draft.channels[SONG].language = TRADITIONAL_BILINGUAL;
     assert(layout_save(&editor.draft, path));
     layout_read(&loaded, path);
     assert(!memcmp(&loaded, &editor.draft, sizeof loaded));
@@ -616,6 +618,16 @@ static void editor_test(vise_draw_api_v1 *draw)
     begin_frame(1920, 1080);
     hud_draw(NULL, draw);
     end_frame(5, NULL);
+    Caption converted = {.kind = NPC, .language = TRADITIONAL, .zh = "车门", .original = "车站"};
+    Caption expected = {.kind = NPC, .language = CHINESE, .zh = "車門", .original = "车站"};
+    static uint8_t reference[CANVAS_WIDTH * CANVAS_HEIGHT * 4];
+    memcpy(reference, hud_rasterize(&expected, false), sizeof reference);
+    assert(!memcmp(reference, hud_rasterize(&converted, false), sizeof reference));
+    expected.language = BILINGUAL;
+    converted.language = TRADITIONAL_BILINGUAL;
+    assert(memcmp(reference, hud_rasterize(&expected, false), sizeof reference));
+    memcpy(reference, hud_rasterize(&expected, false), sizeof reference);
+    assert(!memcmp(reference, hud_rasterize(&converted, false), sizeof reference));
     Caption tall = {.kind = NPC, .language = BILINGUAL, .alpha = 1,
         .zh = "这是一段很长的第一行字幕，用来测试多行折行后的高度覆盖范围，看看高字幕切换到单行短字幕后上方是否残留像素。",
         .original = "This is a long bilingual caption used to verify dirty region clearing when switching back to a short single line."};
