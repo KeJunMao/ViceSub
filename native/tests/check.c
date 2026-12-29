@@ -1430,7 +1430,7 @@ static void plugin_test(void)
     invalid.size--;
     assert(init(&invalid, &info) == VISE_ERR_ABI_MISMATCH);
     invalid = api;
-    invalid.abi_minor = 7;
+    invalid.abi_minor = VISE_ABI_MINOR - 1;
     assert(init(&invalid, &info) == VISE_ERR_ABI_MISMATCH);
     invalid = api;
     invalid.abi_major = 2;

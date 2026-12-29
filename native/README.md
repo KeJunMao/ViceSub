@@ -8,7 +8,7 @@
 
 ## 安装
 
-需要带中文字体的 Windows 11 x64、GTA VI `1.0.2.1` 和 VISE `0.7.1`。其他游戏版本或较早的 VISE 不会加载插件。
+需要带中文字体的 Windows 11 x64、GTA VI `1.0.2.1` 和 VISE `1.2.1`。插件会拒绝其他游戏版本和不兼容的 VISE 宿主（要求 ABI 1.11 或更高的 1.x 版本）。
 
 从 `0.3.2` 起，在[原生版发布页](https://github.com/KeJunMao/ViceSub/releases?q=Native)找到最近一条原生版发布说明，按下表选择一个文件即可。仓库的 **Latest** 用于桌面版更新。
 

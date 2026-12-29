@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 #define VISE_ABI_MAJOR 1
-#define VISE_ABI_MINOR 8
+#define VISE_ABI_MINOR 11
 
 #if defined(_WIN32)
 #  define VISE_CALL __cdecl
@@ -137,6 +137,21 @@ enum {
 /* 2D immediate-mode overlay drawing primitives passed to vise_hud_fn (ABI 1.4).
  * Coordinates are in pixels (origin top-left); RGBA channels are 0.0f..1.0f.
  * Borrowed table valid only for the duration of the vise_hud_fn callback. */
+/* Gradient directions for vise_draw_api_v1::draw_rect_gradient (ABI 1.10). */
+enum {
+    VISE_GRADIENT_HORIZONTAL = 0, /* Left (r0..a0) -> Right (r1..a1) */
+    VISE_GRADIENT_VERTICAL   = 1  /* Top (r0..a0) -> Bottom (r1..a1) */
+};
+
+/* Game-native backdrop presets for vise_draw_api_v1::draw_game_backdrop (ABI 1.11). */
+enum {
+    VISE_BACKDROP_SETTINGS    = 0, /* Native Settings diagonal plum gradient + 3-palm art */
+    VISE_BACKDROP_ALERT_PALMS = 1, /* Full-screen alert palm silhouette */
+    VISE_BACKDROP_FENCE       = 2, /* Full-screen alert barbed-wire fence silhouette */
+    VISE_BACKDROP_POOL        = 3, /* Full-screen alert pool float silhouette */
+    VISE_BACKDROP_FLAMINGOS   = 4  /* Full-screen alert flamingos silhouette */
+};
+
 typedef struct vise_draw_api_v1 {
     uint32_t size; /* sizeof(vise_draw_api_v1) */
     void *ctx;
@@ -198,6 +213,52 @@ typedef struct vise_draw_api_v1 {
         int32_t weight,
         float *out_width,
         float *out_height);
+
+    /* ABI 1.10: hardware linear gradient rect, clip rect stack, and RGBA
+     * canvas/sprite helpers backed by the DX12 ImGui overlay. Present when
+     * size >= offsetof(vise_draw_api_v1, destroy_canvas) + sizeof(void *). */
+    void (VISE_CALL *draw_rect_gradient)(
+        void *ctx,
+        float x, float y, float w, float h,
+        float r0, float g0, float b0, float a0,
+        float r1, float g1, float b1, float a1,
+        int32_t direction);
+
+    void (VISE_CALL *push_clip_rect)(
+        void *ctx,
+        float x, float y, float w, float h);
+
+    void (VISE_CALL *pop_clip_rect)(
+        void *ctx);
+
+    uint32_t (VISE_CALL *create_canvas)(
+        void *ctx,
+        uint32_t width, uint32_t height);
+
+    int32_t (VISE_CALL *update_canvas)(
+        void *ctx,
+        uint32_t canvas_id,
+        const uint8_t *rgba, size_t byte_len,
+        uint32_t stride_bytes);
+
+    int32_t (VISE_CALL *draw_canvas)(
+        void *ctx,
+        uint32_t canvas_id,
+        float x, float y, float w, float h,
+        float r, float g, float b, float a);
+
+    void (VISE_CALL *destroy_canvas)(
+        void *ctx,
+        uint32_t canvas_id);
+
+    /* ABI 1.11: draws a cached game-native backdrop artwork texture (preset 0 =
+     * Settings/Warning Vice palm silhouette) with aspect-preserving right-bottom
+     * cover fit, tinted by (r, g, b, a). Returns 1 if drawn, 0 if unavailable. */
+    int32_t (VISE_CALL *draw_game_backdrop)(
+        void *ctx,
+        uint32_t preset,
+        float x, float y, float w, float h,
+        float r, float g, float b, float a);
 } vise_draw_api_v1;
 
 /* Per-frame 2D overlay / HUD draw callback invoked on the overlay render thread
@@ -247,7 +308,8 @@ typedef struct vise_pause_command_v1 {
 /* Invoked when the player selects (Accept / A) this custom pause menu entry.
  * Return non-zero if the plugin handled the selection (suppressing VISE's
  * default page and the game's cloned Settings action), or 0 to pass through
- * to VISE and the game as usual. */
+ * to VISE and the game for a top-level row. Bundled selections have no
+ * underlying game action. */
 typedef int32_t (VISE_CALL *vise_pause_select_fn)(
     void *user,
     vise_handle_t entry);
@@ -261,13 +323,33 @@ typedef int32_t (VISE_CALL *vise_pause_command_fn)(
     vise_handle_t entry,
     const vise_pause_command_v1 *command);
 
+/* ABI 1.5 callers retain their 48-byte prefix; incomplete tails are ignored. */
+#define VISE_PAUSE_ENTRY_DESC_V15_SIZE 48u
+#define VISE_PAUSE_ENTRY_DESC_ICON_SIZE 64u
+
+typedef enum vise_pause_icon_kind {
+    VISE_PAUSE_ICON_DEFAULT = 0, /* Clone Settings (stock child 5). */
+    VISE_PAUSE_ICON_NONE = 1,    /* NOT_SUPPORTED: no verified hide operation. */
+    VISE_PAUSE_ICON_STOCK = 2,   /* Clone stock child icon_index (0..5), or 6 for stock Quit icon. */
+    VISE_PAUSE_ICON_KEY = 3      /* NOT_SUPPORTED: reserved texture key. */
+} vise_pause_icon_kind_t;
+
+typedef enum vise_pause_entry_flags {
+    VISE_PAUSE_ENTRY_FLAG_NONE = 0u,      /* Default: listed in VISE Plugins */
+    VISE_PAUSE_ENTRY_FLAG_TOP_LEVEL = 1u << 0u /* Place directly at top level of Pause Menu */
+} vise_pause_entry_flags_t;
+
 typedef struct vise_pause_entry_desc_v1 {
-    uint32_t size;                    /* Must be sizeof(vise_pause_entry_desc_v1) */
-    uint32_t flags;                   /* Reserved; must be 0 in ABI 1.5 */
+    uint32_t size;                    /* sizeof, or the ABI 1.5 prefix size */
+    uint32_t flags;                   /* vise_pause_entry_flags_t (0 = default/bundled) */
     vise_str_view_t label;            /* 1..255 UTF-8 bytes, no control characters */
     vise_pause_select_fn on_select;   /* Required: selection callback */
     vise_pause_command_fn on_command; /* Optional: command handler while page active */
     void *user;                       /* Opaque pointer passed to callbacks */
+    /* ABI 1.9: present when size >= VISE_PAUSE_ENTRY_DESC_ICON_SIZE. */
+    uint32_t icon_kind;               /* vise_pause_icon_kind_t */
+    uint32_t icon_index;              /* Stock source child, only for STOCK */
+    uint64_t icon_key;                /* Reserved; KEY is not supported */
 } vise_pause_entry_desc_v1;
 
 /* A hook on one function of the matched game image (ABI 1.6, "hooks"
@@ -500,7 +582,7 @@ typedef struct vise_host_api_v1 {
         int32_t active);
 
     /* Close this entry's custom settings page and return focus to this same
-     * pause menu entry without unpausing the game. Safe to call from
+     * entry in VISE Plugins or its top-level row without unpausing. Call from
      * on_command (return non-zero to consume Back/B) or from a script tick. */
     vise_status_t (VISE_CALL *return_to_pause_entry)(
         void *ctx,
@@ -556,6 +638,69 @@ typedef struct vise_host_api_v1 {
         uint64_t *out_last_sequence);
 } vise_host_api_v1;
 
+/* Pose FK override service (not a vise_host_api_v1 slot). The Luau plugin
+ * exports vise_luau_set_anim_pose_bridge to bind or clear this table. NULL
+ * clears it. A usable table has size >= sizeof(vise_anim_pose_api_v1). */
+#define VISE_SERVICE_ANIM_POSE_V1 "vise.anim_pose.v1"
+
+/* vise_anim_pose_override_v1::flags */
+enum {
+    VISE_ANIM_POSE_WRITE_ROTATION    = 1u << 0, /* rot_x..rot_w is a quaternion */
+    VISE_ANIM_POSE_WRITE_TRANSLATION = 1u << 1, /* pos_x..pos_z */
+    VISE_ANIM_POSE_ADDITIVE          = 1u << 2, /* otherwise replace */
+    VISE_ANIM_POSE_WRITE_SCALE       = 1u << 3  /* scale_x..scale_z */
+};
+
+/* One bone on one ped. ttl_ms == 0 stays until clear_ped / clear_owner.
+ * A positive ttl_ms expires that many milliseconds after set_override.
+ * Callers set size to sizeof(vise_anim_pose_override_v1). A caller that
+ * leaves VISE_ANIM_POSE_WRITE_SCALE clear may still pass the historical
+ * size (offset of scale_x). WRITE_SCALE requires the full struct. The w
+ * lane of the scale float4 is not part of this struct and is left as stored. */
+typedef struct vise_anim_pose_override_v1 {
+    uint32_t size;
+    uint32_t bone;   /* JOAAT32 of the lowercased bone name */
+    uint32_t flags;  /* VISE_ANIM_POSE_* */
+    float weight;    /* 0..1 */
+    float rot_x;
+    float rot_y;
+    float rot_z;
+    float rot_w;
+    float pos_x;
+    float pos_y;
+    float pos_z;
+    int64_t ttl_ms;
+    float scale_x;
+    float scale_y;
+    float scale_z;
+} vise_anim_pose_override_v1;
+
+/* Size-tagged. A table is usable when size >= sizeof(vise_anim_pose_api_v1),
+ * ctx is non-NULL, and every function pointer below is non-NULL.
+ * owner_tag is the caller's cookie; clear_owner drops every override it set. */
+typedef struct vise_anim_pose_api_v1 {
+    uint32_t size;
+    uint32_t reserved; /* must be 0 */
+    void *ctx;
+
+    vise_status_t (VISE_CALL *set_override)(
+        void *ctx,
+        uint64_t ped,
+        uint64_t owner_tag,
+        const vise_anim_pose_override_v1 *override);
+
+    vise_status_t (VISE_CALL *clear_ped)(
+        void *ctx,
+        uint64_t ped);
+
+    vise_status_t (VISE_CALL *clear_owner)(
+        void *ctx,
+        uint64_t owner_tag);
+
+    /* 1 when the pose FK hook is installed, 0 otherwise. */
+    int32_t (VISE_CALL *is_hook_active)(void *ctx);
+} vise_anim_pose_api_v1;
+
 typedef struct vise_plugin_info_v1 {
     uint32_t size;
     uint16_t abi_major;
@@ -575,6 +720,13 @@ typedef vise_status_t (VISE_CALL *vise_plugin_entry_fn)(
  * after init has returned VISE_OK, before the session or module is destroyed. */
 typedef void (VISE_CALL *vise_plugin_shutdown_fn)(const vise_host_api_v1 *host);
 
+/* Optional vise_plugin_start_early export, for hooks that must be in place
+ * before the game reads its startup files. Called once, as soon as VISE has
+ * found the game in memory and seconds before vise_plugin_init. There is no
+ * host table yet: only the image is known. Keep it short; the game does not
+ * wait for it. *image and its build view are valid during the call only. */
+typedef void (VISE_CALL *vise_plugin_start_early_fn)(const vise_target_image_info_v1 *image);
+
 #ifdef __cplusplus
 #define VISE_PLUGIN_ENTRY_LINKAGE extern "C"
 #else
@@ -586,6 +738,9 @@ typedef void (VISE_CALL *vise_plugin_shutdown_fn)(const vise_host_api_v1 *host);
 
 #define VISE_PLUGIN_SHUTDOWN \
     VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT void VISE_CALL vise_plugin_shutdown
+
+#define VISE_PLUGIN_START_EARLY \
+    VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT void VISE_CALL vise_plugin_start_early
 
 static inline int vise_handle_valid(vise_handle_t handle)
 {

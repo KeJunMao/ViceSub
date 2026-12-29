@@ -7,7 +7,7 @@
 #include "hud.h"
 #include "profile.h"
 
-_Static_assert(VISE_ABI_MAJOR == 1 && VISE_ABI_MINOR >= 8, "VISE ABI 1.8 or later required");
+_Static_assert(VISE_ABI_MAJOR == 1 && VISE_ABI_MINOR >= 11, "VISE ABI 1.11 or later required");
 
 enum { RADIO_STALL_MS = 400, RADIO_SOURCE_MS = 800 };
 enum DiagnosticMode { BASIC_LOG, REQUEST_LOG, AUDIO_TRACE };
