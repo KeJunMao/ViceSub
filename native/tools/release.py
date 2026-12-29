@@ -137,6 +137,11 @@ def release(tag=None, index=None, program=None, output=None):
             del packages["Program"]
         elif tag and tag != METADATA["release"]:
             del packages["Subtitles"]
+        if index:
+            for name, data in ((build.PLUGIN, code[build.PLUGIN]), ("catalog.vsc", subtitles[INDEX])):
+                path = Path(folder) / name
+                path.write_bytes(data)
+                packages[name] = path
         sums = Path(folder) / "SHA256SUMS.txt"
         sums.write_text("".join(f"{digest(path)}  {path.name}\n" for path in packages.values()),
                         encoding="ascii", newline="\n")

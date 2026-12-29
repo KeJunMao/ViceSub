@@ -162,4 +162,4 @@ jobs:
             title="ViceSub Native 字幕 ${GITHUB_REF_NAME#native-catalog-v}"
           fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false --notes-file notes.md \
-            --title "$title" ./*.exe SHA256SUMS.txt
+            --title "$title" ./*.exe ViceSubNative.asi catalog.vsc SHA256SUMS.txt

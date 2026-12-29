@@ -62,6 +62,8 @@ Get-FileHash -Algorithm SHA256 dist/ViceSubNative/catalog.vsc
 | 只更新字幕 | `native-catalog-vYYYY.M.D.N` | 当前程序版本已发布的程序包 | 字幕包和完整包 |
 | 两者都更新或首次发布预编译字幕 | `native-vX.Y.Z` | 本次准备的字幕包 | 全部三个包 |
 
+每次正式发布还会从完整包的同一份已校验数据导出 `ViceSubNative.asi` 和 `catalog.vsc`，两个文件均列入 `SHA256SUMS.txt`。无真实字幕的检查构建只导出程序安装包。
+
 1. 程序更新时用 `uv version X.Y.Z --default-index https://pypi.org/simple` 同步 `pyproject.toml` 和 `uv.lock`，以 `chore(release)` 单独提交。只更新字幕时保持程序版本不变。
 2. `uv run --frozen python -m tools.release` 使用合成字幕验证全部安装路径，仅导出程序包。需要本地生成三个真实安装包时，追加 `--catalog dist/ViceSubNative/catalog.vsc`。输出在 `dist/releases/程序版本-字幕版本/`。安装器由 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。SHA-256 用于完整性检查，文件未做代码签名。
 3. **仅首次提供或更换字幕时**，确认有权公开分发包含的字幕和歌词，再将验证过的 `ViceSubNative-Subtitles-字幕版本.exe` 上传至本仓库名为 `native-input` 的草稿 Release。只上传这一个文件。草稿保持未发布，不要将 `.vsc`、游戏或数据库提交到 Git。正式标签触发后，工作流会把输入用于构建产物和正式发布。

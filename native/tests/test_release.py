@@ -56,3 +56,5 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn(f"/{source}/ViceSubNative-Subtitles-2027.1.1.1.exe)", body)
             self.assertIn(f"/{tag}/ViceSubNative-Full-0.3.3-2027.1.1.1.exe)", body)
             self.assertIn("Changes", body)
+            for name in ("ViceSubNative.asi", "catalog.vsc", "SHA256SUMS.txt"):
+                self.assertIn(f"/{tag}/{name})", body)

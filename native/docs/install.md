@@ -12,6 +12,19 @@
 
 程序和字幕分别编号。完整包文件名先写程序版本，再写字幕版本。若本次只更新一项，发布说明中另一项的链接会指向原来发布它的版本。大小以实际附件为准。
 
+## 手动安装
+
+提供独立附件的版本可跳过 EXE。退出游戏，备份现有文件，下载同一发布页的以下两个文件，按 `SHA256SUMS.txt` 校验后放到 VISE 所在目录。缺少的目录请自行创建。
+
+| 附件 | 相对路径 |
+| --- | --- |
+| 插件 | `plugins/ViceSubNative.asi` |
+| 字幕 | `plugins/ViceSubNative/catalog.vsc` |
+
+保留已有的 `plugins/ViceSubNative/settings.ini`。首次使用可用默认设置，按 **Ctrl+Alt+E** 调整并保存。手动替换没有安装器的自动回滚记录。
+
+**Linux / PengVIn**：使用 Proton/Wine 的 `run.sh` 时，可按 [VISE 上游说明](https://github.com/letilav0/VISE/tree/v1.2.1#linux-pengvin--xmem--linux-vesper) 安装 Windows x64 Runner Bundle，确保 Wine 环境有中文字体，再按上表放置文件。此路径尚未实测。原生 Linux ELF 宿主无法直接加载这个 Windows 插件。
+
 ## 安装 VISE
 
 已安装 VISE `1.2.1` 且启动器目录中已有 `vise_core.dll` 和 `plugins` 时可跳过本节。升级 VISE 前请退出游戏并备份现有配置和插件。单独升级 VISE 无需重新下载字幕。

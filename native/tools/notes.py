@@ -36,6 +36,10 @@ def render(project, tag, changes, metadata, program_version):
 
 退出游戏，双击安装器，选择含 `vise_core.dll` 的启动器目录。全程离线，保留已有设置。进入游戏按 **Ctrl + Alt + E** 编辑字幕。
 
+**手动安装（Windows x64）** · [ViceSubNative.asi]({base}/{tag}/ViceSubNative.asi) · [catalog.vsc]({base}/{tag}/catalog.vsc) · [SHA-256]({base}/{tag}/SHA256SUMS.txt)
+
+将插件放入 `plugins/`，字幕放入 `plugins/ViceSubNative/`。Linux 用户请先阅读 [PengVIn 兼容性说明]({project}/blob/{tag}/native/docs/install.md#手动安装)。
+
 [安装与回滚]({project}/blob/{tag}/native/docs/install.md) · [桌面版]({project}/releases/latest)
 
 {changes.strip()}
