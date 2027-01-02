@@ -1,6 +1,6 @@
 # 安装 ViceSub Native
 
-适用于 Windows 11 x64、GTA VI `1.0.2.1` 离线单机和 VISE `1.2.1`。以下步骤适用于 `0.3.2` 起的单文件安装器。下载的是 `0.3.1` ZIP 时请看[对应版本的安装说明](https://github.com/KeJunMao/ViceSub/blob/native-v0.3.1/native/docs/install.md)。
+适用于 Windows 11 x64、GTA VI `1.0.2.1` 离线单机和 VISE `1.3.0`。以下步骤适用于 `0.3.2` 起的单文件安装器。下载的是 `0.3.1` ZIP 时请看[对应版本的安装说明](https://github.com/KeJunMao/ViceSub/blob/native-v0.3.1/native/docs/install.md)。
 
 **[打开原生版发布页](https://github.com/KeJunMao/ViceSub/releases?q=Native)**，查看最近一条发布说明。每次只需下载表中一个 EXE。GitHub 的 **Latest** 留给桌面版，**Source code** 供开发者使用。
 
@@ -23,13 +23,13 @@
 
 保留已有的 `plugins/ViceSubNative/settings.ini`。首次使用可用默认设置，按 **Ctrl+Alt+E** 调整并保存。手动替换没有安装器的自动回滚记录。
 
-**Linux / PengVIn**：使用 Proton/Wine 的 `run.sh` 时，可按 [VISE 上游说明](https://github.com/letilav0/VISE/tree/v1.2.1#linux-pengvin--xmem--linux-vesper) 安装 Windows x64 Runner Bundle，确保 Wine 环境有中文字体，再按上表放置文件。此路径尚未实测。原生 Linux ELF 宿主无法直接加载这个 Windows 插件。
+**Linux / PengVIn**：使用 Proton/Wine 的 `run.sh` 时，可按 [VISE 上游说明](https://github.com/letilav0/VISE/tree/v1.3.0#linux-pengvin--xmem--linux-vesper) 安装 Windows x64 Runner Bundle，确保 Wine 环境有中文字体，再按上表放置文件。此路径尚未实测。原生 Linux ELF 宿主无法直接加载这个 Windows 插件。
 
 ## 安装 VISE
 
-已安装 VISE `1.2.1` 且启动器目录中已有 `vise_core.dll` 和 `plugins` 时可跳过本节。升级 VISE 前请退出游戏并备份现有配置和插件。单独升级 VISE 无需重新下载字幕。
+已安装 VISE `1.3.0` 且启动器目录中已有 `vise_core.dll` 和 `plugins` 时可跳过本节。升级 VISE 前请退出游戏并备份现有配置和插件。单独升级 VISE 无需重新下载字幕。
 
-1. 在 [VISE 1.2.1 发布页](https://github.com/letilav0/VISE/releases/tag/v1.2.1) 下载 `VISE-Runner-Bundle-1.2.1-windows-x64.zip`。
+1. 在 [VISE 1.3.0 发布页](https://github.com/letilav0/VISE/releases/tag/v1.3.0) 下载 `VISE-Runner-Bundle-1.3.0-windows-x64.zip`。
 2. 完整解压，双击 `Install-VISE.cmd`，输入 `1` 选择 **Install / Update VISE**。
 3. 选择日常启动游戏的目录。列表里没有时输入 `B`，选择含有 `vodka.exe` 的文件夹。
 4. 确认目录下出现 `vise_core.dll`、`profiles` 和 `plugins`。若曾安装占用相同音频接口的调试插件，请先将它们移出 `plugins`。
@@ -93,10 +93,11 @@ $line -and ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -eq ($line 
 
 | 情况 | 处理方法 |
 | --- | --- |
-| 找不到启动器或 VISE | 安装 VISE `1.2.1` 后选择含 `vise_core.dll` 和 `plugins` 的启动器目录。不要选 `plugins` 本身。 |
+| 找不到启动器或 VISE | 安装 VISE `1.3.0` 后选择含 `vise_core.dll` 和 `plugins` 的启动器目录。不要选 `plugins` 本身。 |
 | 提示占用或无法写入 | 退出游戏、启动器和其他安装窗口。确认该目录允许当前用户写入，并为暂存和备份留出空间。 |
 | 没有模组记录 | 在启动器目录的 `vise.log` 中搜索 `[ViceSubNative] ready version=`。检查 VISE 和插件位置，确认没有多套一层目录。 |
 | `Cannot open plugins/ViceSubNative/catalog.vsc` | 用字幕包修复，仍失败时核对游戏版本并使用完整包。 |
+| `vise_plugin_init returned not_supported` | 使用 VISE 1.3.0 和 GTA VI 1.0.2.1 时，先将原生版程序更新到 0.3.7 或更高版本。若仍有 `Unsupported game image`，反馈该行的版本、镜像大小和时间戳。 |
 | `VISE canvas bridge unavailable` 或 `Registration failed` | 核对游戏与 VISE 版本、`vise.ini` 中的 `enable_overlay`，移开冲突的调试插件。 |
 | 编辑器可用但没有字幕 | 检查 `Enabled=1`、频道开关和可见度。路人默认限 12 米，关台会清空节目和歌词。 |
 | 缺少说话人名称 | 在游戏设置中开启说话人显示，等游戏写入存档后再等几秒。 |

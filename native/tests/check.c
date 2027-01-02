@@ -418,12 +418,15 @@ static vise_status_t invoke(void *ctx, uint64_t hash, vise_native_ctx_v1 *call)
     return VISE_OK;
 }
 
+static uint64_t image_size = 0xb06d000;
+static uint32_t image_timestamp = 0x6af783d4;
+
 static vise_status_t image(void *ctx, vise_target_image_info_v1 *info)
 {
     assert(!ctx);
     info->build = (vise_str_view_t){"1.0.2.1", 7};
-    info->coff_timestamp = 0x6af783d4;
-    info->image_size = 0xb06d000;
+    info->coff_timestamp = image_timestamp;
+    info->image_size = image_size;
     info->base_address = (uintptr_t)audio_memory - 0x09aeb630;
     return VISE_OK;
 }
@@ -1453,6 +1456,14 @@ static void plugin_test(void)
     set_bridge_size(200);
     assert(init(&api, &info) == VISE_ERR_NOT_SUPPORTED);
     set_bridge_size(240);
+    image_size = 0xb06e000;
+    assert(init(&api, &info) == VISE_ERR_NOT_SUPPORTED);
+    image_size = 0xb073000;
+    image_timestamp++;
+    assert(init(&api, &info) == VISE_ERR_NOT_SUPPORTED);
+    image_timestamp--;
+    assert(!observe && !locate && !current);
+    image_size = 0xb06d000;
     assert(init(&api, &info) == VISE_OK);
     assert(info.abi_major == VISE_ABI_MAJOR && info.abi_minor == VISE_ABI_MINOR);
     assert(info.name.len == strlen(info.name.data) && info.author.len == strlen(info.author.data));
@@ -1698,7 +1709,9 @@ static void plugin_test(void)
     FreeLibrary(plugin);
     skip_binding = false;
     assert(!select_speech && !update_speech);
+    image_size = 0xb073000;
     trace_test(&api, &draw);
+    image_size = 0xb06d000;
     editor_test(&draw);
     stack_test(&draw);
     FreeLibrary(core);

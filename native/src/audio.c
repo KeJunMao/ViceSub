@@ -15,7 +15,7 @@ static void *chunk_original, *stream_original, *speech_original, *bind_original;
 static void *bind_speech_original, *select_speech_original, *update_speech_original;
 static _Thread_local Speech *query;
 static _Thread_local Request *binding;
-static uintptr_t image_base;
+static uintptr_t image_base, image_size;
 static SRWLOCK lock = SRWLOCK_INIT;
 static SRWLOCK mix_lock = SRWLOCK_INIT;
 static const Catalog *active;
@@ -32,7 +32,7 @@ static unsigned searches, linked, unavailable, ambiguous;
 
 static uint32_t game_site(uintptr_t caller)
 {
-    return caller >= image_base && caller - image_base < 0xb06d000 ? (uint32_t)(caller - image_base) : 0;
+    return caller >= image_base && caller - image_base < image_size ? (uint32_t)(caller - image_base) : 0;
 }
 
 static void enqueue(Request request)
@@ -633,10 +633,19 @@ vise_status_t audio_start(const vise_host_api_v1 *api, const Catalog *catalog, b
 {
     vise_target_image_info_v1 image = {.size = sizeof image};
     if (!api->target_image || !api->register_hook || !api->unregister_hook ||
-        api->target_image(api->ctx, &image) != VISE_OK || image.coff_timestamp != 0x6af783d4 ||
-        !image.base_address || image.image_size != 0xb06d000 || image.build.len != 7 ||
-        memcmp(image.build.data, "1.0.2.1", 7))
+        api->target_image(api->ctx, &image) != VISE_OK)
         return VISE_ERR_NOT_SUPPORTED;
+    // The runner can map 1.0.2.1 with an extra 24 KiB beyond the on-disk image.
+    if (!image.base_address || image.coff_timestamp != 0x6af783d4 ||
+        (image.image_size != 0xb06d000 && image.image_size != 0xb073000) ||
+        !image.build.data || image.build.len != 7 || memcmp(image.build.data, "1.0.2.1", 7)) {
+        char message[192];
+        snprintf(message, sizeof message, "[ViceSubNative] Unsupported game image build=%.*s size=0x%llx timestamp=0x%08x",
+                 (int)min(image.build.len, 32), image.build.data ? image.build.data : "",
+                 (unsigned long long)image.image_size, image.coff_timestamp);
+        api->log(api->ctx, VISE_LOG_INFO, (vise_str_view_t){message, strlen(message)});
+        return VISE_ERR_NOT_SUPPORTED;
+    }
     static const uint8_t expected[] = {
         0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x30, 0x4c, 0x8b
     };
@@ -691,6 +700,7 @@ vise_status_t audio_start(const vise_host_api_v1 *api, const Catalog *catalog, b
     active = catalog;
     tracing = trace;
     image_base = image.base_address;
+    image_size = image.image_size;
     count = 0;
     ReleaseSRWLockExclusive(&lock);
     for (unsigned index = 0; index < sizeof hooks / sizeof *hooks; ++index) {
@@ -783,7 +793,7 @@ void audio_stop(void)
     InterlockedExchange(&mix_dropped, 0);
     ReleaseSRWLockExclusive(&mix_lock);
     memset(watched, 0, sizeof watched);
-    image_base = 0;
+    image_base = image_size = 0;
     count = 0;
     ReleaseSRWLockExclusive(&lock);
 }
